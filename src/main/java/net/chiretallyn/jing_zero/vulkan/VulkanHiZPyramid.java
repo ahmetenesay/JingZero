@@ -88,12 +88,16 @@ public final class VulkanHiZPyramid {
             var sched = VulkanBatchCallScheduler.getInstance();
 
             // Transition all Hi-Z mip levels to GENERAL
+            // SyncVal: wait for previous frame's Task/Compute/Fragment reads before UNDEFINED->GENERAL overwrite!
+            int hizPrevReadStages = Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT()
+                    | Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT()
+                    | (ctx.isMeshShaderEnabled() ? 0x00080000 /* TASK_SHADER_BIT_EXT */ : 0);
             MemorySegment initBar = sched.borrowImageBarrierArray(1);
             VulkanBatchCallScheduler.writeImageBarrier(
                     initBar, 0, hizImage.image().address(),
                     0, 1 /* GENERAL */, 0, Vulkan.VK_ACCESS_SHADER_WRITE_BIT(),
                     1, 0, mipCount, 0, 1);
-            VulkanFastCmd.cmdPipelineBarrier(cmdAddr, 1 /* TOP_OF_PIPE */, Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+            VulkanFastCmd.cmdPipelineBarrier(cmdAddr, hizPrevReadStages, Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
                     0, 0, 0L, 0, 0L, 1, initBar.address());
 
             VulkanFastCmd.cmdBindPipeline(cmdAddr, 1 /* COMPUTE */, computePipeline.address());
@@ -197,7 +201,9 @@ public final class VulkanHiZPyramid {
                     1, 0, mipCount, 0, 1);
             VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
                     Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
-                    Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT() | 0x00080000 /* TASK_SHADER_BIT_EXT */ | Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(),
+                    Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT()
+                            | (ctx.isMeshShaderEnabled() ? 0x00080000 /* TASK_SHADER_BIT_EXT */ : 0)
+                            | Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(),
                     0, 0, 0L, 0, 0L, 1, finalBar.address());
             populated = true;
         }

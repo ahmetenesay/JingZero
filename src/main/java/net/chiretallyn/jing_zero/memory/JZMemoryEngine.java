@@ -43,9 +43,44 @@ public final class JZMemoryEngine {
     private static final VarHandle VH_BUFFER_ADDRESS;
     private static final ByteOrder NATIVE_ORDER = ByteOrder.nativeOrder();
     private static final AtomicLong FRAME_COUNTER = new AtomicLong();
+    public static final int FRAME_RING_SLOTS = 3; // Matches VulkanContext.MAX_FRAMES_IN_FLIGHT
 
     private static volatile boolean initialized = false;
     private static volatile TbbMemoryPool frameScratchPool;
+    private static final TbbMemoryPool[] FRAME_RING_POOLS = new TbbMemoryPool[FRAME_RING_SLOTS];
+    // Lock-free per-worker Thread-Local native & on-heap scratch pools (zero cross-thread contention!)
+    private static final java.util.Set<TbbMemoryPool> ACTIVE_THREAD_POOLS =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final java.util.Set<java.lang.foreign.Arena> MANAGED_SCRATCH_ARENAS =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private static final ThreadLocal<TbbMemoryPool> THREAD_SCRATCH_POOL = ThreadLocal.withInitial(() -> {
+        ensureInitialized();
+        if (!TbbAllocator.isAvailable()) return null;
+        try {
+            TbbMemoryPool pool = TbbMemoryPool.createScalablePool();
+            ACTIVE_THREAD_POOLS.add(pool);
+            return pool;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    });
+    private static final ThreadLocal<byte[]> THREAD_SCRATCH_BYTES = ThreadLocal.withInitial(() -> new byte[16384]);
+    private static volatile int activeFrameRingSlot = 0;
+
+    /**
+     * Creates a managed {@link TbbArena#ofShared()} for long-lived per-thread scratchpads,
+     * replacing GC-driven {@code Arena.ofAuto()} with deterministic shutdown lifecycle and
+     * zero Shenandoah Reference Processing overhead.
+     */
+    public static TbbArena createManagedThreadScratchArena() {
+        TbbArena a = TbbArena.ofShared();
+        MANAGED_SCRATCH_ARENAS.add(a);
+        return a;
+    }
+
+    public static int getManagedScratchArenaCount() {
+        return MANAGED_SCRATCH_ARENAS.size();
+    }
 
 	// === JVMTI Agent Native Methods ===
 	// These methods call directly into JZNativeJVMManipulator C++ agent.
@@ -85,9 +120,13 @@ public final class JZMemoryEngine {
             boolean jvmHooked = JvmNativeTbbHook.install();
             if (frameScratchPool == null) {
                 try {
-                    frameScratchPool = TbbMemoryPool.createScalablePool();
+                    for (int s = 0; s < FRAME_RING_SLOTS; s++) {
+                        FRAME_RING_POOLS[s] = TbbMemoryPool.createScalablePool();
+                    }
+                    frameScratchPool = FRAME_RING_POOLS[0];
+                    activeFrameRingSlot = 0;
                 } catch (Throwable t) {
-                    LOGGER.log(Level.FINE, "[JingMemoryEngine] Frame TbbMemoryPool creation skipped", t);
+                    LOGGER.log(Level.FINE, "[JingMemoryEngine] FrameRing TbbMemoryPool creation skipped", t);
                 }
             }
             initialized = true;
@@ -119,23 +158,79 @@ public final class JZMemoryEngine {
     // =========================================================================
 
     /**
-     * Returns the shared frame-scoped {@link TbbMemoryPool} whose allocations are bulk-reclaimed
-     * in O(1) at the end of every rendered frame via {@link #onFrameEnd()}.
+     * Returns the active slot's frame-scoped {@link TbbMemoryPool} from the 3-slot {@code FrameRing}.
+     * Allocations are bulk-reclaimed in O(1) via {@code tbb_memory_pool_reset} when the slot retires
+     * on {@link #onFrameEnd()} (zero per-allocation {@code free()} loops).
      */
     public static TbbMemoryPool framePool() {
         ensureInitialized();
-        return frameScratchPool;
+        TbbMemoryPool p = FRAME_RING_POOLS[activeFrameRingSlot];
+        return (p != null && p.isAlive()) ? p : frameScratchPool;
     }
 
     /**
-     * Invoked at the end of each frame (e.g. {@code Window.updateDisplay}) to reset the per-frame
-     * {@link TbbMemoryPool} in O(1) without releasing underlying OS slabs.
+     * Returns a specific slot ({@code 0 .. FRAME_RING_SLOTS - 1}) of the 3-slot GPU/C-ABI Frame Ring.
      */
-    public static void onFrameEnd() {
-        TbbMemoryPool pool = frameScratchPool;
+    public static TbbMemoryPool frameRingSlot(int slot) {
+        ensureInitialized();
+        int idx = Math.floorMod(slot, FRAME_RING_SLOTS);
+        TbbMemoryPool p = FRAME_RING_POOLS[idx];
+        return (p != null && p.isAlive()) ? p : frameScratchPool;
+    }
+
+    public static int getActiveFrameRingSlot() {
+        return activeFrameRingSlot;
+    }
+
+    /**
+     * Returns the calling worker thread's lock-free {@link TbbMemoryPool} scratch allocator
+     * (eliminates cross-thread contention on the render thread's {@link #framePool()}).
+     */
+    public static TbbMemoryPool threadScratchPool() {
+        return THREAD_SCRATCH_POOL.get();
+    }
+
+    /**
+     * Resets the calling thread's native scratch pool in O(1) without releasing OS slabs.
+     */
+    public static void resetThreadScratch() {
+        TbbMemoryPool pool = THREAD_SCRATCH_POOL.get();
         if (pool != null && pool.isAlive()) {
             pool.reset();
         }
+    }
+
+    /**
+     * Returns a reusable on-heap {@code byte[]} scratch buffer owned by the calling thread
+     * (Generational Shenandoah leaf array — zero off-heap pressure for pure CPU serialization/staging).
+     */
+    public static byte[] threadScratchBytes(int minLength) {
+        byte[] buf = THREAD_SCRATCH_BYTES.get();
+        if (buf.length < minLength) {
+            int nextLen = Math.max(minLength, buf.length * 2);
+            buf = new byte[nextLen];
+            THREAD_SCRATCH_BYTES.set(buf);
+        }
+        return buf;
+    }
+
+    /**
+     * Invoked at the end of each frame to rotate the 3-slot {@code FrameRing} and reset the
+     * retired slot's {@link TbbMemoryPool} in O(1) without releasing underlying OS slabs.
+     */
+    public static void onFrameEnd() {
+        int nextSlot = (activeFrameRingSlot + 1) % FRAME_RING_SLOTS;
+        TbbMemoryPool retiring = FRAME_RING_POOLS[nextSlot];
+        if (retiring != null && retiring.isAlive()) {
+            retiring.reset();
+            frameScratchPool = retiring;
+        } else {
+            TbbMemoryPool pool = frameScratchPool;
+            if (pool != null && pool.isAlive()) {
+                pool.reset();
+            }
+        }
+        activeFrameRingSlot = nextSlot;
         long frame = FRAME_COUNTER.incrementAndGet();
         if ((frame & 4095L) == 0L) {
             TbbAllocator.cleanThreadBuffers();
@@ -143,12 +238,20 @@ public final class JZMemoryEngine {
     }
 
     /**
-     * Explicitly trims {@code tbbmalloc} internal caches (e.g. on world unload or level disconnect).
+     * Explicitly trims {@code tbbmalloc} internal caches and recycles all FrameRing &amp; worker thread pools
+     * (e.g. on world unload, level disconnect, or adaptive off-heap backpressure).
      */
     public static void trimCaches(boolean allThreads) {
-        TbbMemoryPool pool = frameScratchPool;
-        if (pool != null && pool.isAlive()) {
-            pool.recycle();
+        for (int s = 0; s < FRAME_RING_SLOTS; s++) {
+            TbbMemoryPool p = FRAME_RING_POOLS[s];
+            if (p != null && p.isAlive()) {
+                p.recycle();
+            }
+        }
+        for (TbbMemoryPool tp : ACTIVE_THREAD_POOLS) {
+            if (tp != null && tp.isAlive()) {
+                tp.recycle();
+            }
         }
         if (allThreads) {
             TbbAllocator.cleanAllBuffers();

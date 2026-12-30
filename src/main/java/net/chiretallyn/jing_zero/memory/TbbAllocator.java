@@ -25,8 +25,12 @@ import java.util.concurrent.atomic.LongAdder;
 public final class TbbAllocator {
 
     // Default huge object threshold (64 KB) and default soft native heap limit (4 GB)
+    // Both can be overridden via -Djz.mem.tbbHugeThresholdKb=<N> and -Djz.mem.tbbSoftLimitMb=<N>
     public static final long DEFAULT_HUGE_SIZE_THRESHOLD = 64L * 1024L;
     public static final long DEFAULT_SOFT_HEAP_LIMIT = 4L * 1024L * 1024L * 1024L;
+    private static final boolean HEAP_CRITICAL_PINNING_SUPPORTED;
+    private static volatile long configuredHugeThresholdBytes = DEFAULT_HUGE_SIZE_THRESHOLD;
+    private static volatile long configuredSoftHeapLimitBytes = DEFAULT_SOFT_HEAP_LIMIT;
 
     // Raw native function addresses for C-to-C handoff (STB, GLFW, OpenAL, Vulkan callbacks)
     private static final long ADDR_MALLOC;
@@ -188,15 +192,19 @@ public final class TbbAllocator {
 
                 avail = (mhMalloc != null && mhFree != null);
 
-                // Configure Intel oneTBB hardware slab modes:
+                // Configure Intel oneTBB hardware slab modes honoring -Djz.mem.* user/advisor overrides:
                 // - Enable 2MB OS Huge Pages
-                // - Set huge-object threshold to 64 KB for direct large-block caching
-                // - Set soft heap limit to 4 GB so hot slabs stay cached in user-space
+                // - Set huge-object threshold (-Djz.mem.tbbHugeThresholdKb, default 64 KB)
+                // - Set soft heap limit (-Djz.mem.tbbSoftLimitMb, default 4096 MB)
                 if (avail) {
+                    long hugeBytes = parsePositiveSysPropBytes("jz.mem.tbbHugeThresholdKb", 1024L, DEFAULT_HUGE_SIZE_THRESHOLD);
+                    long softLimitBytes = parsePositiveSysPropBytes("jz.mem.tbbSoftLimitMb", 1024L * 1024L, DEFAULT_SOFT_HEAP_LIMIT);
+                    configuredHugeThresholdBytes = hugeBytes;
+                    configuredSoftHeapLimitBytes = softLimitBytes;
                     try {
                         TBBNative.scalable_allocation_mode(TBBNative.TBBMALLOC_USE_HUGE_PAGES(), 1L);
-                        TBBNative.scalable_allocation_mode(TBBNative.TBBMALLOC_SET_HUGE_SIZE_THRESHOLD(), DEFAULT_HUGE_SIZE_THRESHOLD);
-                        TBBNative.scalable_allocation_mode(TBBNative.TBBMALLOC_SET_SOFT_HEAP_LIMIT(), DEFAULT_SOFT_HEAP_LIMIT);
+                        TBBNative.scalable_allocation_mode(TBBNative.TBBMALLOC_SET_HUGE_SIZE_THRESHOLD(), hugeBytes);
+                        TBBNative.scalable_allocation_mode(TBBNative.TBBMALLOC_SET_SOFT_HEAP_LIMIT(), softLimitBytes);
                     } catch (Throwable ignored) {}
                 }
             } catch (Throwable t) {
@@ -228,6 +236,13 @@ public final class TbbAllocator {
         AVAILABLE = avail;
         CRITICAL_ACTIVE = crit;
         NUMA_INTERLEAVED_AVAILABLE = numaInterleavedAvail;
+        boolean heapCritOk = false;
+        try {
+            Linker.Option.critical(true);
+            heapCritOk = true;
+        } catch (Throwable ignored) {
+        }
+        HEAP_CRITICAL_PINNING_SUPPORTED = heapCritOk;
 
         // C11 aligned_alloc(size_t alignment, size_t size) ABI bridge stub for C callers (e.g., LibSTB)
         if (avail && mhAlignedMalloc != null) {
@@ -274,6 +289,49 @@ public final class TbbAllocator {
 
     public static boolean isCriticalActive() {
         return CRITICAL_ACTIVE;
+    }
+
+    /**
+     * Returns {@code true} when Java 25 Panama {@code Linker.Option.critical(true)} heap-array pinning
+     * ({@code MemorySegment.ofArray(...)}) is supported for zero-copy C-ABI calls.
+     */
+    public static boolean isHeapPinningCriticalSupported() {
+        return HEAP_CRITICAL_PINNING_SUPPORTED;
+    }
+
+    public static long getConfiguredSoftHeapLimitBytes() {
+        return configuredSoftHeapLimitBytes;
+    }
+
+    public static long getConfiguredHugeThresholdBytes() {
+        return configuredHugeThresholdBytes;
+    }
+
+    /**
+     * Dynamically updates {@code TBBMALLOC_SET_SOFT_HEAP_LIMIT} at runtime.
+     */
+    public static boolean setSoftHeapLimitBytes(long limitBytes) {
+        if (!AVAILABLE || limitBytes <= 0L) return false;
+        try {
+            TBBNative.scalable_allocation_mode(TBBNative.TBBMALLOC_SET_SOFT_HEAP_LIMIT(), limitBytes);
+            configuredSoftHeapLimitBytes = limitBytes;
+            return true;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static long parsePositiveSysPropBytes(String propName, long unitMultiplier, long fallbackBytes) {
+        String raw = System.getProperty(propName);
+        if (raw == null || raw.isBlank()) return fallbackBytes;
+        try {
+            long val = Long.parseLong(raw.trim());
+            if (val > 0L) {
+                return Math.multiplyExact(val, unitMultiplier);
+            }
+        } catch (Throwable ignored) {
+        }
+        return fallbackBytes;
     }
 
     /**

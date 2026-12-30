@@ -2252,8 +2252,15 @@ public final class VulkanContext {
         try {
             if (!rayTracingEnabled || !userRayTracingEnabled) return;
             VulkanTLAS tlas = GpuEntityModelCompiler.getInstance().getActiveFrameTlas();
-            if (tlas == null && net.minecraft.client.Minecraft.getInstance().level != null) {
-                tlas = getOrCreateFrameTlas();
+            if (tlas == null) {
+                net.minecraft.client.Minecraft mc = null;
+                try {
+                    mc = net.minecraft.client.Minecraft.getInstance();
+                } catch (Throwable ignored) {
+                }
+                if (mc != null && mc.level != null) {
+                    tlas = getOrCreateFrameTlas();
+                }
             }
             ShaderSystem shaderSys = ShaderSystem.getInstance();
             if (tlas != null && shaderSys.isRtReady()) {
@@ -2904,6 +2911,10 @@ public final class VulkanContext {
                         net.chiretallyn.jing_zero.memory.LwjglZeroGuard.summary());
             }
             currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
+            net.chiretallyn.jing_zero.memory.JZMemoryEngine.onFrameEnd();
+            if (totalFrames > 0L && (totalFrames % 60L) == 0L) {
+                net.chiretallyn.jing_zero.memory.VulkanVramCleaner.evaluateAdaptiveBackpressure();
+            }
         }
     }
 
@@ -3061,6 +3072,10 @@ public final class VulkanContext {
         VulkanSlabAllocator.getInstance().destroyAll();
         VulkanVmaAllocator.getInstance().destroy();
         VulkanFastCmd.resetDeviceProcs();
+        try {
+            VulkanSecondaryIgpuCompute.getInstance().close();
+        } catch (Throwable ignored) {
+        }
 
         if (!device.equals(MemorySegment.NULL)) {
             Vulkan.vkDestroyDevice(device, vkAlloc);

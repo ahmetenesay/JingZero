@@ -491,6 +491,10 @@ public final class VulkanDlssUpscaler {
                 mhInterposerQueuePresent = null;
             }
         }
+        MemorySegment pfnPresent = VulkanContext.getInstance().getDeviceProc("vkQueuePresentKHR");
+        if (pfnPresent != null && !pfnPresent.equals(MemorySegment.NULL) && pfnPresent.address() != 0L) {
+            return net.chiretallyn.vulkan.PFN_vkQueuePresentKHR.invoke(pfnPresent, queue, presentInfo);
+        }
         return net.chiretallyn.vulkan.Vulkan.vkQueuePresentKHR(queue, presentInfo);
     }
 
@@ -928,13 +932,17 @@ public final class VulkanDlssUpscaler {
                 dOpts.fill((byte) 0);
                 initBaseStructure(sl_DeepDVCOptions.base(dOpts), 0x23288aad, 0x7e7e, 0xbe2a, UUID_DEEPDVC_OPTS, 1L);
                 sl_DeepDVCOptions.mode(dOpts, cfgDeepDvcEnabled ? 1 : 0);
-                sl_DeepDVCOptions.intensity(dOpts, cfgDeepDvcIntensity);
-                sl_DeepDVCOptions.saturationBoost(dOpts, cfgDeepDvcSatBoost);
+                // Clamp intensity & saturationBoost to safe range to avoid sl.deepdvc.dll 2.14.16 runaway blowouts
+                float safeIntensity = Math.max(0.0f, Math.min(0.55f, cfgDeepDvcIntensity));
+                float safeSatBoost = Math.max(0.0f, Math.min(0.35f, cfgDeepDvcSatBoost));
+                sl_DeepDVCOptions.intensity(dOpts, safeIntensity);
+                sl_DeepDVCOptions.saturationBoost(dOpts, safeSatBoost);
                 int dRes = invokeFeatureSetOptions2(DLSS.SL_FEATURE_DEEPDVC(), "slDeepDVCSetOptions", vp, dOpts, arena);
                 if (dRes != SL_RESULT_OK) {
                     LOGGER.warn("[VulkanDlssUpscaler] slDeepDVCSetOptions returned {} ({}).", dRes, describeSlResult(dRes));
                 } else {
-                    LOGGER.info("[VulkanDlssUpscaler] slDeepDVCSetOptions succeeded (0 / eOk, enabled={}).", cfgDeepDvcEnabled);
+                    LOGGER.info("[VulkanDlssUpscaler] slDeepDVCSetOptions succeeded (0 / eOk, enabled={}, intensity={}, sat={}).",
+                            cfgDeepDvcEnabled, safeIntensity, safeSatBoost);
                 }
             }
             if (reflexLoaded) {

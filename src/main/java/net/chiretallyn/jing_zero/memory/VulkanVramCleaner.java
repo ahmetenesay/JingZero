@@ -820,6 +820,13 @@ public final class VulkanVramCleaner {
         }
     }
 
+    // Adaptive off-heap / DirectBuffer / VMA backpressure eviction hooks (ChunkSurfaceTile, Ktx2Staging, PrimitiveSlabPool)
+    private static final java.util.concurrent.ConcurrentHashMap<String, Runnable> BACKPRESSURE_EVICTORS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final AtomicLong BACKPRESSURE_TRIGGERS = new AtomicLong(0L);
+    private static final AtomicLong LAST_BACKPRESSURE_NS = new AtomicLong(0L);
+    private static final long MIN_BACKPRESSURE_INTERVAL_NS = 500_000_000L;
+
     public static void checkOffHeapPressure() {
         long current = TOTAL_OFFHEAP_BYTES.get();
         long usedHeap = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
@@ -829,7 +836,98 @@ public final class VulkanVramCleaner {
         if (heapPressure) {
             triggerEmergencyGc("Critical Heap usage (>90%)", usedHeap, (long) (maxHeap * 0.90));
         } else if (current > offHeapThreshold) {
+            triggerAdaptiveBackpressure("Off-heap pressure (" + (current / (1024L * 1024L)) + " MB)");
             triggerEmergencyGc("Critical off-heap usage", current, offHeapThreshold);
+        }
+    }
+
+    public static void registerBackpressureEvictionHook(String name, Runnable evictor) {
+        if (name != null && !name.isBlank() && evictor != null) {
+            BACKPRESSURE_EVICTORS.put(name, evictor);
+        }
+    }
+
+    public static void unregisterBackpressureEvictionHook(String name) {
+        if (name != null) {
+            BACKPRESSURE_EVICTORS.remove(name);
+        }
+    }
+
+    public static long getBackpressureTriggerCount() {
+        return BACKPRESSURE_TRIGGERS.get();
+    }
+
+    public static long getDirectBufferUsedBytes() {
+        long direct = 0L;
+        try {
+            for (var pool : ManagementFactory.getPlatformMXBeans(java.lang.management.BufferPoolMXBean.class)) {
+                if ("direct".equalsIgnoreCase(pool.getName())) {
+                    direct += Math.max(0L, pool.getMemoryUsed());
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return direct;
+    }
+
+    public static long getCombinedOffHeapPressureBytes() {
+        return TOTAL_OFFHEAP_BYTES.get() + TbbArena.TbbSlabArena.getActiveSlabBytes() + getDirectBufferUsedBytes();
+    }
+
+    /**
+     * Periodically evaluates combined off-heap (TBB + Slab + DirectBuffer) and Vulkan VMA pressure.
+     * When above soft threshold, runs registered backpressure eviction hooks and trims TBB caches.
+     */
+    public static boolean evaluateAdaptiveBackpressure() {
+        long combinedOffHeap = getCombinedOffHeapPressureBytes();
+        long offSoft = (long) (offHeapPressureThresholdBytes * 0.85);
+        long vramUsed = TOTAL_ALLOCATED_VRAM.get();
+        long vramSoft = (long) (vramPressureThresholdBytes * 0.88);
+        if (combinedOffHeap >= offSoft) {
+            return triggerAdaptiveBackpressure("Combined Off-Heap " + (combinedOffHeap / (1024L * 1024L))
+                    + " MB >= " + (offSoft / (1024L * 1024L)) + " MB");
+        }
+        if (vramUsed >= vramSoft) {
+            return triggerAdaptiveBackpressure("VRAM " + (vramUsed / (1024L * 1024L))
+                    + " MB >= " + (vramSoft / (1024L * 1024L)) + " MB");
+        }
+        return false;
+    }
+
+    public static boolean triggerAdaptiveBackpressure(String reason) {
+        long now = System.nanoTime();
+        long prev = LAST_BACKPRESSURE_NS.get();
+        if (now - prev < MIN_BACKPRESSURE_INTERVAL_NS) {
+            return false;
+        }
+        if (!LAST_BACKPRESSURE_NS.compareAndSet(prev, now)) {
+            return false;
+        }
+        BACKPRESSURE_TRIGGERS.incrementAndGet();
+        LOGGER.debug("[VulkanVramCleaner] Adaptive backpressure triggered ({}); running {} eviction hook(s).",
+                reason, BACKPRESSURE_EVICTORS.size());
+        for (var entry : BACKPRESSURE_EVICTORS.entrySet()) {
+            try {
+                entry.getValue().run();
+            } catch (Throwable t) {
+                LOGGER.debug("[VulkanVramCleaner] Eviction hook '{}' error: {}", entry.getKey(), t.getMessage());
+            }
+        }
+        try {
+            JZMemoryEngine.trimCaches(true);
+        } catch (Throwable ignored) {
+        }
+        return true;
+    }
+
+    private static long parsePositiveLongProp(String key, long fallback) {
+        String v = System.getProperty(key);
+        if (v == null || v.isBlank()) return fallback;
+        try {
+            long parsed = Long.parseLong(v.trim());
+            return parsed > 0L ? parsed : fallback;
+        } catch (Throwable ignored) {
+            return fallback;
         }
     }
 
@@ -860,12 +958,24 @@ public final class VulkanVramCleaner {
         targetAggressiveVramBudgetBytes = Math.max(2L * 1024L * 1024L * 1024L, Math.min(aggressive85, maxSafe));
         vramPressureThresholdBytes = Math.max(DEFAULT_VRAM_PRESSURE_THRESHOLD_BYTES, Math.min(emergency90, maxSafe));
 
+        // Honor explicit user -Djz.mem.vmaBudgetMb=<N> override while preserving dynamic growth safety
+        long userVmaBudgetMb = parsePositiveLongProp("jz.mem.vmaBudgetMb", 0L);
+        if (userVmaBudgetMb > 0L) {
+            long userBytes = Math.max(512L * 1024L * 1024L, userVmaBudgetMb * 1024L * 1024L);
+            targetAggressiveVramBudgetBytes = Math.min(userBytes, maxSafe);
+            vramPressureThresholdBytes = Math.min((long) (userBytes * 1.05), maxSafe);
+        }
+
         if (sharedSystemBytes > 0L) {
             long dynamicOffHeap = (long) (sharedSystemBytes * 0.55);
             offHeapPressureThresholdBytes = Math.max(DEFAULT_OFFHEAP_PRESSURE_THRESHOLD_BYTES,
                     Math.min(16L * 1024L * 1024L * 1024L, dynamicOffHeap));
         } else {
             offHeapPressureThresholdBytes = DEFAULT_OFFHEAP_PRESSURE_THRESHOLD_BYTES;
+        }
+        long userTbbSoftMb = parsePositiveLongProp("jz.mem.tbbSoftLimitMb", 0L);
+        if (userTbbSoftMb > 0L) {
+            offHeapPressureThresholdBytes = Math.max(512L * 1024L * 1024L, userTbbSoftMb * 1024L * 1024L);
         }
 
         LOGGER.info("[VulkanVramCleaner] Dynamic Aggressive VRAM Profile armed | Detected={} MB | Target85={} MB | EmergencyBrake={} MB | VMA/Slab={} MB | DMA Ring={} MB | Skia Ganesh Cache={} MB",

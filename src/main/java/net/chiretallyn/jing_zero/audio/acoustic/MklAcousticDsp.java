@@ -346,7 +346,7 @@ public final class MklAcousticDsp {
     }
 
     private static final class VmlScratch {
-        final Arena arena = TbbArena.ofAuto();
+        final Arena arena = net.chiretallyn.jing_zero.memory.JZMemoryEngine.createManagedThreadScratchArena();
         final MemorySegment inSeg = arena.allocate((long) SCRATCH_MAX_BATCH * 3L * Float.BYTES, 64L);
         final MemorySegment outSeg = arena.allocate((long) SCRATCH_MAX_BATCH * 3L * Float.BYTES, 64L);
     }
@@ -426,7 +426,7 @@ public final class MklAcousticDsp {
             int numParts = irPartitionsFreq.length;
             if (numParts == 0) {
                 int len = Math.min(blockSize, Math.min(inLength, outBlock.length - outOffset));
-                if (len >= 0) System.arraycopy(inBlock, inOffset + 0, outBlock, outOffset + 0, len);
+                if (len >= 0) System.arraycopy(inBlock, inOffset, outBlock, outOffset, len);
                 for (int i = len; i < blockSize && outOffset + i < outBlock.length; i++) {
                     outBlock[outOffset + i] = 0.0f;
                 }

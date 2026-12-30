@@ -461,15 +461,15 @@ public final class UniversalNativeFastBridge {
 
     private static final class ZstdThreadContext {
         static final int SCRATCH_BYTES = 262_144;
-        final Arena autoArena = Arena.ofAuto();
+        final Arena sharedArena = net.chiretallyn.jing_zero.memory.TbbArena.ofShared();
         final MemorySegment inScratch;
         final MemorySegment outScratch;
         final long cctxAddr;
         final long dctxAddr;
 
         ZstdThreadContext() {
-            this.inScratch = autoArena.allocate(SCRATCH_BYTES + 4096);
-            this.outScratch = autoArena.allocate(SCRATCH_BYTES + 4096);
+            this.inScratch = sharedArena.allocate(SCRATCH_BYTES + 4096);
+            this.outScratch = sharedArena.allocate(SCRATCH_BYTES + 4096);
             long cc = 0L;
             long dc = 0L;
             if (ZstdHolder.MH_CREATE_CCTX != null) {
@@ -488,22 +488,25 @@ public final class UniversalNativeFastBridge {
             this.dctxAddr = dc;
             final long ccFinal = cc;
             final long dcFinal = dc;
-            if (ccFinal != 0L || dcFinal != 0L) {
-                ZSTD_CLEANER.register(this, () -> {
-                    if (ccFinal != 0L && ZstdHolder.MH_FREE_CCTX != null) {
-                        try {
-                            long ignored = (long) ZstdHolder.MH_FREE_CCTX.invokeExact(ccFinal);
-                        } catch (Throwable ignored) {
-                        }
+            final Arena arenaFinal = sharedArena;
+            ZSTD_CLEANER.register(this, () -> {
+                try {
+                    arenaFinal.close();
+                } catch (Throwable ignored) {
+                }
+                if (ccFinal != 0L && ZstdHolder.MH_FREE_CCTX != null) {
+                    try {
+                        long ignored = (long) ZstdHolder.MH_FREE_CCTX.invokeExact(ccFinal);
+                    } catch (Throwable ignored) {
                     }
-                    if (dcFinal != 0L && ZstdHolder.MH_FREE_DCTX != null) {
-                        try {
-                            long ignored = (long) ZstdHolder.MH_FREE_DCTX.invokeExact(dcFinal);
-                        } catch (Throwable ignored) {
-                        }
+                }
+                if (dcFinal != 0L && ZstdHolder.MH_FREE_DCTX != null) {
+                    try {
+                        long ignored = (long) ZstdHolder.MH_FREE_DCTX.invokeExact(dcFinal);
+                    } catch (Throwable ignored) {
                     }
-                });
-            }
+                }
+            });
         }
     }
 

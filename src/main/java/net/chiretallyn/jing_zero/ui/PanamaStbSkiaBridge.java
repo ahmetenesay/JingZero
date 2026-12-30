@@ -376,7 +376,11 @@ public final class PanamaStbSkiaBridge {
 
                     @Override
                     public float getBearingY() {
-                        return ascent + (float) y0 / oversample + shiftY / oversample;
+                        // ascent is scaled by oversample (e.g. 7px * 6x = 42), and Skia's y0 is
+                        // top-down negative above baseline; divide the entire expression by oversample
+                        // and add Minecraft's +3.0 baseline offset so BakedGlyph.up - 3.0 lands on the
+                        // exact line box instead of overflowing ~35px below tooltips!
+                        return (ascent + (float) y0 + shiftY) / oversample + 3.0f;
                     }
 
                     @Override

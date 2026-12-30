@@ -36,15 +36,15 @@ public final class PanamaGlfwBridge {
     private static final LongAdder PANAMA_CALL_COUNT = new LongAdder();
     private static final Linker LINKER = Linker.nativeLinker();
     private static final MethodHandles.Lookup LOOKUP = MethodHandles.lookup();
-    private static final Arena GLOBAL_ARENA = Arena.ofAuto();
+    private static final Arena GLOBAL_ARENA = Arena.global();
     private static final Map<Long, Arena> WINDOW_CALLBACK_ARENAS = new ConcurrentHashMap<>();
     private static final Set<String> SUPPORTED_SIGNATURES = ConcurrentHashMap.newKeySet();
 
     private static final ThreadLocal<MemorySegment> SCRATCH_16 = ThreadLocal.withInitial(
-            () -> Arena.ofAuto().allocate(16, 8)
+            () -> Arena.global().allocate(16, 8)
     );
     private static final ThreadLocal<MemorySegment> SCRATCH_GAMEPAD_STATE = ThreadLocal.withInitial(
-            () -> GLFWgamepadstate.allocate(Arena.ofAuto())
+            () -> GLFWgamepadstate.allocate(Arena.global())
     );
 
     static {

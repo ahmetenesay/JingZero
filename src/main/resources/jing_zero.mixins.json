@@ -92,6 +92,7 @@
         "WindowMixin",
         "FaviconTextureMixin",
         "GuiGraphicsMixin",
+      "ClientTextTooltipMixin",
       "AbstractWidgetMixin",
       "AccessibilityOptionsScreenMixin",
       "OptionsMixin",

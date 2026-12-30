@@ -88,7 +88,7 @@ public final class EmbreeWorldAccelerator {
 
     // Thread-local 64-byte aligned scratchpad for zero-allocation ray / point query structs
     private static final class EmbreeScratch {
-        final Arena arena = TbbArena.ofAuto();
+        final Arena arena = net.chiretallyn.jing_zero.memory.JZMemoryEngine.createManagedThreadScratchArena();
         final MemorySegment rayHit1 = arena.allocate(Math.max(RTCRayHit.sizeof(), 128L), 64);
         final MemorySegment ray1 = arena.allocate(Math.max(RTCRay.sizeof(), 64L), 64);
         final MemorySegment rayHit8 = arena.allocate(Math.max(RTCRayHit8.sizeof(), 1024L), 64);

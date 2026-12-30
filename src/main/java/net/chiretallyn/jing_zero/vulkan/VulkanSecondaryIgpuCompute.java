@@ -40,6 +40,7 @@ public final class VulkanSecondaryIgpuCompute implements AutoCloseable {
     private String adapterName = "None";
     private int vendorId = 0;
 
+    private MemorySegment ownedInstance = MemorySegment.NULL;
     private MemorySegment physDevice = MemorySegment.NULL;
     private MemorySegment device = MemorySegment.NULL;
     private MemorySegment computeQueue = MemorySegment.NULL;
@@ -102,17 +103,44 @@ public final class VulkanSecondaryIgpuCompute implements AutoCloseable {
         if (ctx == null || ctx.getVkInstance().equals(MemorySegment.NULL) || ctx.getPhysicalDeviceInfo() == null) {
             return false;
         }
-        MemorySegment instance = ctx.getVkInstance();
-        long primaryPhysAddr = ctx.getPhysicalDeviceInfo().device().address();
+        String primaryName = ctx.getPhysicalDeviceInfo().name();
+        int primaryVendor = ctx.getPhysicalDeviceInfo().vendorId();
 
         try (Arena arena = Arena.ofConfined()) {
+            // Create an isolated headless compute VkInstance (bypasses Streamline/surface layers
+            // and prevents NVIDIA Optimus implicit layer from calling vkGetDeviceQueue(-1) on Intel/AMD iGPUs).
+            MemorySegment appInfo = VkApplicationInfo.allocate(arena);
+            appInfo.fill((byte) 0);
+            VkApplicationInfo.sType(appInfo, Vulkan.VK_STRUCTURE_TYPE_APPLICATION_INFO());
+            VkApplicationInfo.pApplicationName(appInfo, arena.allocateFrom("JingZero-SecondaryCompute"));
+            VkApplicationInfo.applicationVersion(appInfo, 1);
+            VkApplicationInfo.pEngineName(appInfo, arena.allocateFrom("JingZero"));
+            VkApplicationInfo.engineVersion(appInfo, 1);
+            VkApplicationInfo.apiVersion(appInfo, Vulkan.VK_API_VERSION_1_2());
+
+            MemorySegment instInfo = VkInstanceCreateInfo.allocate(arena);
+            instInfo.fill((byte) 0);
+            VkInstanceCreateInfo.sType(instInfo, Vulkan.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO());
+            VkInstanceCreateInfo.pApplicationInfo(instInfo, appInfo);
+
+            MemorySegment pInst = arena.allocate(Vulkan.C_POINTER);
+            MemorySegment instance;
+            if (Vulkan.vkCreateInstance(instInfo, MemorySegment.NULL, pInst) == Vulkan.VK_SUCCESS()) {
+                this.ownedInstance = MemorySegment.ofAddress(pInst.get(ValueLayout.JAVA_LONG, 0));
+                instance = this.ownedInstance;
+            } else {
+                instance = ctx.getVkInstance();
+            }
+
             MemorySegment pCount = arena.allocate(Vulkan.C_INT);
             if (Vulkan.vkEnumeratePhysicalDevices(instance, pCount, MemorySegment.NULL) != Vulkan.VK_SUCCESS()) {
+                close();
                 return false;
             }
             int count = pCount.get(ValueLayout.JAVA_INT, 0);
             if (count < 2) {
                 LOGGER.info("[VulkanSecondaryIgpuCompute] Single GPU system detected; iGPU compute offload inactive.");
+                close();
                 return false;
             }
             MemorySegment pDevices = arena.allocate(MemoryLayout.sequenceLayout(count, Vulkan.C_POINTER));
@@ -125,13 +153,15 @@ public final class VulkanSecondaryIgpuCompute implements AutoCloseable {
 
             for (int i = 0; i < count; i++) {
                 MemorySegment cand = pDevices.getAtIndex(Vulkan.C_POINTER, i);
-                if (cand.address() == primaryPhysAddr) {
-                    continue;
-                }
                 MemorySegment props = VkPhysicalDeviceProperties.allocate(arena);
                 Vulkan.vkGetPhysicalDeviceProperties(cand, props);
                 int devType = VkPhysicalDeviceProperties.deviceType(props);
                 if (devType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU) {
+                    continue;
+                }
+                String candName = VkPhysicalDeviceProperties.deviceName(props).getString(0);
+                int candVendor = VkPhysicalDeviceProperties.vendorID(props);
+                if (candVendor == primaryVendor && candName.equals(primaryName)) {
                     continue;
                 }
                 int qFam = findComputeQueueFamily(cand, arena);
@@ -140,13 +170,14 @@ public final class VulkanSecondaryIgpuCompute implements AutoCloseable {
                 }
                 chosen = cand;
                 chosenQueueFam = qFam;
-                chosenName = VkPhysicalDeviceProperties.deviceName(props).getString(0);
-                chosenVendor = VkPhysicalDeviceProperties.vendorID(props);
+                chosenName = candName;
+                chosenVendor = candVendor;
                 break;
             }
 
             if (chosen.equals(MemorySegment.NULL)) {
                 LOGGER.info("[VulkanSecondaryIgpuCompute] No distinct INTEGRATED_GPU found; falling back to primary GPU.");
+                close();
                 return false;
             }
 
@@ -340,8 +371,8 @@ public final class VulkanSecondaryIgpuCompute implements AutoCloseable {
         for (int q = 0; q < qCount; q++) {
             int flags = VkQueueFamilyProperties.queueFlags(VkQueueFamilyProperties.asSlice(qProps, q));
             if ((flags & VK_QUEUE_COMPUTE_BIT) != 0) {
-                if ((flags & 1 /* GRAPHICS */) == 0) {
-                    return q; // Prefer dedicated async compute queue
+                if ((flags & 1 /* GRAPHICS */) != 0) {
+                    return q; // Prefer unified GRAPHICS|COMPUTE queue on secondary iGPU (prevents implicit Optimus/layer VUID-00384!)
                 }
                 if (fallback < 0) fallback = q;
             }
@@ -610,6 +641,10 @@ public final class VulkanSecondaryIgpuCompute implements AutoCloseable {
             }
             Vulkan.vkDestroyDevice(device, MemorySegment.NULL);
             device = MemorySegment.NULL;
+        }
+        if (!ownedInstance.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroyInstance(ownedInstance, MemorySegment.NULL);
+            ownedInstance = MemorySegment.NULL;
         }
     }
 }

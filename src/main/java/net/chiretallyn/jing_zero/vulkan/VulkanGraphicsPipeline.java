@@ -1593,7 +1593,7 @@ public final class VulkanGraphicsPipeline {
 
         long _jzProfMeshStart = net.chiretallyn.jing_zero.profile.JzFrameProfiler.getInstance()
                 .begin(net.chiretallyn.jing_zero.profile.JzFrameProfiler.SLOT_MESHLET_BUILD);
-        Arena scratchArena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined();
+        Arena scratchArena = net.chiretallyn.jing_zero.memory.TbbArena.ofSlabConfined(256L * 1024L);
         try {
             MemorySegment tmpDesc = scratchArena.allocate((long) estMaxMeshlets * MESHLET_DESC_STRIDE, 16L);
             MemorySegment tmpVert = scratchArena.allocate((long) estMaxVerts * 64L, 16L);
@@ -2601,22 +2601,30 @@ public final class VulkanGraphicsPipeline {
             var sched = VulkanBatchCallScheduler.getInstance();
 
             // 1. Transition 4 MRT color targets -> COLOR_ATTACHMENT_OPTIMAL and Depth -> DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+            //    SyncVal: wait for previous frame's RT/Compute/Fragment reads AND prior attachment writes before UNDEFINED->ATTACHMENT clear!
+            int gbufPreSrcStage = Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT()
+                    | Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT()
+                    | Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT()
+                    | Vulkan.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT()
+                    | Vulkan.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT()
+                    | (ctx.isRayTracingEnabled() ? Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR() : 0);
             MemorySegment preBars = sched.borrowImageBarrierArray(5);
             VulkanBatchCallScheduler.writeImageBarrier(preBars, 0, gbufAlbedoAo.image().address(),
-                    0, 2, 0, Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), 1, 0, 1, 0, 1);
+                    0, 2, Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), 1, 0, 1, 0, 1);
             VulkanBatchCallScheduler.writeImageBarrier(preBars, 1, gbufNormalRough.image().address(),
-                    0, 2, 0, Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), 1, 0, 1, 0, 1);
+                    0, 2, Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), 1, 0, 1, 0, 1);
             VulkanBatchCallScheduler.writeImageBarrier(preBars, 2, gbufMotionMetal.image().address(),
-                    0, 2, 0, Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), 1, 0, 1, 0, 1);
+                    0, 2, Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), 1, 0, 1, 0, 1);
             VulkanBatchCallScheduler.writeImageBarrier(preBars, 3, gbufWorldPosValid.image().address(),
-                    0, 2, 0, Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), 1, 0, 1, 0, 1);
+                    0, 2, Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), Vulkan.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT(), 1, 0, 1, 0, 1);
             VulkanBatchCallScheduler.writeImageBarrier(preBars, 4, gbufDepth.image().address(),
-                    0, 3 /* DEPTH_STENCIL_ATTACHMENT_OPTIMAL */, 0,
-                    Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT(), 2 /* DEPTH_BIT */, 0, 1, 0, 1);
+                    0, 3 /* DEPTH_STENCIL_ATTACHMENT_OPTIMAL */, Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT(),
+                    Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT() | Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT(), 2 /* DEPTH_BIT */, 0, 1, 0, 1);
             VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
-                    Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(),
+                    gbufPreSrcStage,
                     Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT()
-                            | Vulkan.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT(),
+                            | Vulkan.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT()
+                            | Vulkan.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT(),
                     0, 0, 0L, 0, 0L, 5, preBars.address());
 
             // 2. Begin 4-MRT Vulkan 1.3 Dynamic Rendering (clear WorldPos.w = 0.0 so sky/uncovered falls through to RT!)
@@ -2738,9 +2746,11 @@ public final class VulkanGraphicsPipeline {
                     3, 5, Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(), 2, 0, 1, 0, 1);
             VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
                     Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT()
+                            | Vulkan.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT()
                             | Vulkan.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT(),
-                    Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR()
-                            | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                    (ctx.isRayTracingEnabled() ? Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR() : 0)
+                            | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT()
+                            | Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(),
                     0, 0, 0L, 0, 0L, 5, postBars.address());
 
             // 4. Mark G-Buffer valid unconditionally whenever meshlets rendered; skip redundant Hi-Z
@@ -2803,14 +2813,22 @@ public final class VulkanGraphicsPipeline {
             sunShadowOrigin3[2] = lastMeshletCamZ;
 
             // 1. Transition Celestial Shadow Map D32F -> DEPTH_STENCIL_ATTACHMENT_OPTIMAL
+            //    SyncVal: wait for previous frame's RT/Compute/Fragment shadow reads before UNDEFINED->ATTACHMENT clear!
+            int shadowPreSrcStage = Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT()
+                    | Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT()
+                    | Vulkan.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT()
+                    | Vulkan.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT()
+                    | (ctx.isRayTracingEnabled() ? Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR() : 0);
             MemorySegment preBar = sched.borrowImageBarrierArray(1);
             VulkanBatchCallScheduler.writeImageBarrier(preBar, 0, sunShadowDepth.image().address(),
                     0 /* UNDEFINED */, 3 /* DEPTH_STENCIL_ATTACHMENT_OPTIMAL */,
-                    0, Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT(),
+                    Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT(),
+                    Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT() | Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT(),
                     2 /* DEPTH_BIT */, 0, 1, 0, 1);
             VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
-                    Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(),
-                    Vulkan.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT(),
+                    shadowPreSrcStage,
+                    Vulkan.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT()
+                            | Vulkan.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT(),
                     0, 0, 0L, 0, 0L, 1, preBar.address());
 
             // 2. Depth-Only Dynamic Rendering (1K..8K D32F, clear depth = 1.0f)
@@ -2899,8 +2917,11 @@ public final class VulkanGraphicsPipeline {
                     Vulkan.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT(), Vulkan.VK_ACCESS_SHADER_READ_BIT(),
                     2 /* DEPTH_BIT */, 0, 1, 0, 1);
             VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
-                    Vulkan.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT(),
-                    Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR(),
+                    Vulkan.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT()
+                            | Vulkan.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT(),
+                    (ctx.isRayTracingEnabled() ? Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR() : 0)
+                            | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT()
+                            | Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(),
                     0, 0, 0L, 0, 0L, 1, postBar.address());
 
             sunShadowPopulatedThisFrame = true;

@@ -42,6 +42,7 @@ public abstract class ScreenshotMixin {
         // Optional Intel OIDN "RT" post-refinement strictly ON TOP of the GPU-denoised image
         OidnPhotoDenoiser oidn = OidnPhotoDenoiser.getInstance();
         if (oidn.isPhotoModeEnabled()) {
+            long oidnStart = System.nanoTime();
             int count = w * h;
             float[] linearIn = new float[count * 3];
             float[] linearOut = new float[count * 3];
@@ -56,6 +57,11 @@ public abstract class ScreenshotMixin {
                 linearIn[o + 2] = srgbToLinear(b);
             }
             if (oidn.denoiseHdrRgb32(linearIn, linearOut, w, h)) {
+                double ms = (System.nanoTime() - oidnStart) * 1.0e-6;
+                org.apache.logging.log4j.LogManager.getLogger("JingZero-OIDN")
+                        .info("[ScreenshotMixin] OIDN {} ({}) denoised {}x{} screenshot in {} ms.",
+                                OidnPhotoDenoiser.deviceTypeLabel(oidn.getActiveDeviceType()),
+                                oidn.getActiveDeviceName(), w, h, String.format(java.util.Locale.ROOT, "%.1f", ms));
                 for (int i = 0; i < count; i++) {
                     int o = i * 3;
                     int r = Math.max(0, Math.min(255, Math.round(linearToSrgb(linearOut[o]) * 255.0f)));

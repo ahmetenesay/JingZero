@@ -30,6 +30,7 @@ public final class VulkanLoader {
 
     private static volatile boolean loaded = false;
     private static NativeLoader.LoadResult loadResult = null;
+    private static volatile SymbolLookup dedicatedVulkanLookup = null;
 
     private VulkanLoader() {}
 
@@ -44,8 +45,28 @@ public final class VulkanLoader {
         if (!loadResult.isSuccess()) {
             throw new UnsatisfiedLinkError(loadResult.getDetail());
         }
+        bindDedicatedLookup(loadResult.getLoadedPath());
         configureMacOsMoltenVkIcd();
         loaded = true;
+    }
+
+    private static void bindDedicatedLookup(Path primaryPath) {
+        if (dedicatedVulkanLookup != null) return;
+        try {
+            if (primaryPath != null && Files.isRegularFile(primaryPath)) {
+                dedicatedVulkanLookup = SymbolLookup.libraryLookup(primaryPath.toAbsolutePath(), Arena.global());
+                return;
+            }
+            NativeLoader.OS os = NativeLoader.getCurrentPlatform().getOs();
+            if (os == NativeLoader.OS.WINDOWS) {
+                dedicatedVulkanLookup = SymbolLookup.libraryLookup("vulkan-1", Arena.global());
+            } else if (os == NativeLoader.OS.MACOS) {
+                dedicatedVulkanLookup = SymbolLookup.libraryLookup("libvulkan.1.dylib", Arena.global());
+            } else {
+                dedicatedVulkanLookup = SymbolLookup.libraryLookup("libvulkan.so.1", Arena.global());
+            }
+        } catch (Throwable ignored) {
+        }
     }
 
     /**
@@ -95,7 +116,11 @@ public final class VulkanLoader {
                     } catch (Throwable ignored) {}
                 }
             }
-            loadResult = new NativeLoader.LoadResult(true, sysVulkan, java.lang.foreign.SymbolLookup.loaderLookup(),
+            bindDedicatedLookup(sysVulkan);
+            SymbolLookup primaryLookup = (dedicatedVulkanLookup != null)
+                    ? dedicatedVulkanLookup.or(SymbolLookup.loaderLookup())
+                    : SymbolLookup.loaderLookup();
+            loadResult = new NativeLoader.LoadResult(true, sysVulkan, primaryLookup,
                     "Loaded OS system Vulkan loader: " + (sysVulkan != null ? sysVulkan : "libvulkan"));
             return true;
         } catch (Throwable ignored) {
@@ -212,7 +237,31 @@ public final class VulkanLoader {
     }
 
     public static SymbolLookup getLookup() {
+        ensureLoaded();
+        if (dedicatedVulkanLookup != null) {
+            return dedicatedVulkanLookup.or(SymbolLookup.loaderLookup());
+        }
         return loadResult != null ? loadResult.getLookup() : SymbolLookup.loaderLookup();
+    }
+
+    /**
+     * Returns a dynamic symbol lookup that ALWAYS queries the primary Vulkan loader library
+     * ({@code vulkan-1.dll} / {@code libvulkan.so.1} / {@code libvulkan.1.dylib}) BEFORE falling back
+     * to {@link SymbolLookup#loaderLookup()}, preventing companion libraries like {@code ktx.dll}
+     * from shadowing {@code vk*} symbols with uninitialized function-pointer slots.
+     */
+    public static SymbolLookup getVulkanSymbolLookup() {
+        return name -> {
+            ensureLoaded();
+            SymbolLookup ded = dedicatedVulkanLookup;
+            if (ded != null) {
+                var found = ded.find(name);
+                if (found.isPresent()) {
+                    return found;
+                }
+            }
+            return SymbolLookup.loaderLookup().find(name);
+        };
     }
 
     public static NativeLoader.Platform getPlatform() {

@@ -1889,7 +1889,7 @@ public final class MklMath {
     }
 
     private static final class GlyphGemmScratch {
-        final Arena arena = TbbArena.ofAuto();
+        final Arena arena = net.chiretallyn.jing_zero.memory.JZMemoryEngine.createManagedThreadScratchArena();
         final MemorySegment matSeg = arena.allocate(16L * Float.BYTES, 64L);
         final MemorySegment inSeg = arena.allocate(4L * GLYPH_BATCH_MAX_VERTS * Float.BYTES, 64L);
         final MemorySegment outSeg = arena.allocate(4L * GLYPH_BATCH_MAX_VERTS * Float.BYTES, 64L);

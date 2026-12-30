@@ -293,32 +293,35 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
         vec3  prevSpec  = specHistAccum / validW;
         float prevCount = countAccum / validW;
 
-        // SVGF 2.0 Variance-Guided History Clamping on demodulated diffuse irradiance
-        float gamma   = isGlossy ? 1.05 : 1.35;
-        vec3 clipMin  = max(cMin * 0.88, m1 - gamma * stdDev);
-        vec3 clipMax  = min(cMax * 1.12, m1 + gamma * stdDev);
-        prevSlow      = clamp(prevSlow, clipMin, clipMax);
-        prevFast      = clamp(prevFast, clipMin * 0.92, clipMax * 1.08 + vec3(0.02));
+        float motionPx = length(motion * vec2(size));
+        float motionBlend = smoothstep(0.05, 0.45, motionPx);
 
-        float maxHist = isGlossy ? 6.0 : 18.0;
+        // SVGF 2.0 Variance-Guided History Clamping on demodulated diffuse irradiance
+        // Tighten clamping & shorten history cap when stationary to stop progressive temporal washout!
+        float gamma = isGlossy ? mix(0.92, 1.08, motionBlend) : mix(1.02, 1.32, motionBlend);
+        vec3 clipMin = max(cMin * mix(0.93, 0.88, motionBlend), m1 - gamma * stdDev);
+        vec3 clipMax = min(cMax * mix(1.07, 1.12, motionBlend), m1 + gamma * stdDev);
+        prevSlow      = clamp(prevSlow, clipMin, clipMax);
+        prevFast = clamp(prevFast, clipMin * 0.94, clipMax * 1.06 + vec3(0.015));
+
+        float maxHist = isGlossy ? 5.0 : 10.0;
         localCount    = min(prevCount + 1.0, maxHist);
 
         // Fast History (smooth EMA) responds to lighting changes without letting 1-SPP noise strobe!
-        float fastAlpha = clamp(0.18 + reactiveMask * 0.22, 0.18, 0.45);
+        float fastAlpha = clamp(0.22 + reactiveMask * 0.22, 0.22, 0.48);
         fastIrr = mix(prevFast, centerIrr, fastAlpha);
 
         // NPU-style branchless divergence score (accumulates scalar score instead of hard reset branches)
         float fastSlowDiff = abs(luminance(fastIrr) - luminance(prevSlow))
         / max(max(luminance(fastIrr), luminance(prevSlow)), 0.10);
-        float dynamicLightScore = smoothstep(0.28, 0.72, fastSlowDiff);
+        float dynamicLightScore = smoothstep(0.26, 0.68, fastSlowDiff);
         float effectiveReact = clamp(max(reactiveMask * 0.65, dynamicLightScore * 0.75), 0.0, 0.65);
         float histKeepFactor = mix(1.0, 0.45, smoothstep(0.30, 0.65, effectiveReact));
         localCount = max(2.0, localCount * histKeepFactor);
 
-        float motionPx = length(motion * vec2(size));
         float minAlpha = isMirror
-        ? clamp(0.32 + motionPx * 0.08, 0.32, 0.72)
-        : clamp((isGlossy ? 0.14 : 0.055) + motionPx * 0.032 + effectiveReact * 0.16, 0.055, 0.58);
+        ? clamp(0.36 + motionPx * 0.08, 0.36, 0.75)
+        : clamp((isGlossy ? 0.17 : 0.105) + motionPx * 0.032 + effectiveReact * 0.16, 0.105, 0.60);
         float slowAlpha = max(1.0 / localCount, minAlpha);
         slowIrr = mix(prevSlow, centerIrr, slowAlpha);
         slowIrr = mix(slowIrr, fastIrr, effectiveReact * 0.38);
@@ -407,8 +410,8 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
     float varSum = centerVar * centerK * centerK;
     float weightSum = centerK;
 
-    float grainFloor = mix(0.016, 0.040, roughFactor);
-    float varDenom = max(1e-4, push.phiColor * sqrt(max(1e-5, centerVar)) + grainFloor) * mix(0.22, 0.88, roughFactor);
+    float grainFloor = mix(0.013, 0.034, roughFactor);
+    float varDenom = max(1e-4, push.phiColor * sqrt(max(1e-5, centerVar)) + grainFloor) * mix(0.19, 0.78, roughFactor);
     if (centerLum > 1.8) {
         varDenom = min(varDenom, 0.24);
     }

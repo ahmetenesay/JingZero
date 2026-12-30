@@ -42,6 +42,8 @@ public final class VulkanVmaAllocator {
     private MemorySegment device = MemorySegment.NULL;
     private MemorySegment allocator = MemorySegment.NULL;
     private int memoryHeapCount = 0;
+    private volatile long configuredBudgetCapBytes = 0L;
+    private volatile boolean vramPreTouchExecuted = false;
     private VulkanVmaAllocator() {
     }
 
@@ -49,76 +51,14 @@ public final class VulkanVmaAllocator {
         return INSTANCE;
     }
 
-    public synchronized boolean init(
-            MemorySegment instance,
-            MemorySegment physicalDevice,
-            MemorySegment device,
-            int apiMajor,
-            int apiMinor,
-            boolean bufferDeviceAddress,
-            int memoryHeapCount) {
-        if (initialized.get()) {
-            return !allocator.equals(MemorySegment.NULL);
-        }
-        if (instance == null || physicalDevice == null || device == null
-                || instance.equals(MemorySegment.NULL)
-                || physicalDevice.equals(MemorySegment.NULL)
-                || device.equals(MemorySegment.NULL)) {
-            return false;
-        }
+    private static long parseVmaBudgetCapBytes() {
+        String raw = System.getProperty("jz.mem.vmaBudgetMb");
+        if (raw == null || raw.isBlank()) return 0L;
         try {
-            VulkanLoader.ensureLoaded();
-            try (Arena arena = TbbArena.ofConfined()) {
-                MemorySegment pfnInst = Vulkan.vkGetInstanceProcAddr$address();
-                MemorySegment pfnDev = Vulkan.vkGetDeviceProcAddr$address();
-
-                MemorySegment vkFuncs = VmaVulkanFunctions.allocate(arena);
-                vkFuncs.fill((byte) 0);
-                VmaVulkanFunctions.vkGetInstanceProcAddr(vkFuncs, pfnInst);
-                VmaVulkanFunctions.vkGetDeviceProcAddr(vkFuncs, pfnDev);
-
-                int vkApi = (Math.max(1, apiMajor) << 22) | (Math.max(0, apiMinor) << 12);
-                MemorySegment createInfo = VmaAllocatorCreateInfo.allocate(arena);
-                createInfo.fill((byte) 0);
-                VmaAllocatorCreateInfo.flags(createInfo,
-                        bufferDeviceAddress ? Vma.VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT() : 0);
-                VmaAllocatorCreateInfo.physicalDevice(createInfo, physicalDevice);
-                VmaAllocatorCreateInfo.device(createInfo, device);
-                long vmaBlockBytes = VulkanVramCleaner.computeDynamicVmaBlockBytes();
-                VmaAllocatorCreateInfo.preferredLargeHeapBlockSize(createInfo, vmaBlockBytes);
-                VmaAllocatorCreateInfo.pAllocationCallbacks(createInfo, TbbVulkanCallbacks.callbacksSegment());
-                VmaAllocatorCreateInfo.pVulkanFunctions(createInfo, vkFuncs);
-                VmaAllocatorCreateInfo.instance(createInfo, instance);
-                VmaAllocatorCreateInfo.vulkanApiVersion(createInfo, vkApi);
-
-                MemorySegment pAllocator = arena.allocate(Vma.C_POINTER);
-                int res = Vma.vmaCreateAllocator(createInfo, pAllocator);
-                if (res != Vulkan.VK_SUCCESS()) {
-                    LOGGER.warn("[VulkanVmaAllocator] vmaCreateAllocator returned {} — falling back to direct vkAllocateMemory.", res);
-                    return false;
-                }
-                long allocAddr = pAllocator.get(ValueLayout.JAVA_LONG, 0);
-                if (allocAddr == 0L) {
-                    return false;
-                }
-                this.device = device;
-                this.allocator = MemorySegment.ofAddress(allocAddr);
-                this.memoryHeapCount = Math.max(1, Math.min(VK_MAX_MEMORY_HEAPS, memoryHeapCount));
-                this.initialized.set(true);
-
-                HeapBudgetSummary budget = queryHeapBudgets();
-                LOGGER.info("[VulkanVmaAllocator] Active (handle=0x{}, heaps={}, initialUsage={} MB, budget={} MB)",
-                        Long.toHexString(allocAddr),
-                        this.memoryHeapCount,
-                        budget.totalUsageBytes() / (1024L * 1024L),
-                        budget.totalBudgetBytes() / (1024L * 1024L));
-                return true;
-            }
-        } catch (Throwable t) {
-            LOGGER.warn("[VulkanVmaAllocator] VMA native init skipped ({}); using fallback allocator.", t.getMessage());
-            this.allocator = MemorySegment.NULL;
-            this.initialized.set(false);
-            return false;
+            long mb = Long.parseLong(raw.trim());
+            return mb > 0L ? Math.multiplyExact(mb, 1024L * 1024L) : 0L;
+        } catch (Throwable ignored) {
+            return 0L;
         }
     }
 
@@ -376,6 +316,88 @@ public final class VulkanVmaAllocator {
         }
     }
 
+    public synchronized boolean init(
+            MemorySegment instance,
+            MemorySegment physicalDevice,
+            MemorySegment device,
+            int apiMajor,
+            int apiMinor,
+            boolean bufferDeviceAddress,
+            int memoryHeapCount) {
+        if (initialized.get()) {
+            return !allocator.equals(MemorySegment.NULL);
+        }
+        if (instance == null || physicalDevice == null || device == null
+                || instance.equals(MemorySegment.NULL)
+                || physicalDevice.equals(MemorySegment.NULL)
+                || device.equals(MemorySegment.NULL)) {
+            return false;
+        }
+        try {
+            VulkanLoader.ensureLoaded();
+            try (Arena arena = TbbArena.ofConfined()) {
+                MemorySegment pfnInst = Vulkan.vkGetInstanceProcAddr$address();
+                MemorySegment pfnDev = Vulkan.vkGetDeviceProcAddr$address();
+
+                MemorySegment vkFuncs = VmaVulkanFunctions.allocate(arena);
+                vkFuncs.fill((byte) 0);
+                VmaVulkanFunctions.vkGetInstanceProcAddr(vkFuncs, pfnInst);
+                VmaVulkanFunctions.vkGetDeviceProcAddr(vkFuncs, pfnDev);
+
+                int vkApi = (Math.max(1, apiMajor) << 22) | (Math.max(0, apiMinor) << 12);
+                MemorySegment createInfo = VmaAllocatorCreateInfo.allocate(arena);
+                createInfo.fill((byte) 0);
+                VmaAllocatorCreateInfo.flags(createInfo,
+                        bufferDeviceAddress ? Vma.VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT() : 0);
+                VmaAllocatorCreateInfo.physicalDevice(createInfo, physicalDevice);
+                VmaAllocatorCreateInfo.device(createInfo, device);
+                long vmaBlockBytes = VulkanVramCleaner.computeDynamicVmaBlockBytes();
+                VmaAllocatorCreateInfo.preferredLargeHeapBlockSize(createInfo, vmaBlockBytes);
+                VmaAllocatorCreateInfo.pAllocationCallbacks(createInfo, TbbVulkanCallbacks.callbacksSegment());
+                VmaAllocatorCreateInfo.pVulkanFunctions(createInfo, vkFuncs);
+                VmaAllocatorCreateInfo.instance(createInfo, instance);
+                VmaAllocatorCreateInfo.vulkanApiVersion(createInfo, vkApi);
+
+                MemorySegment pAllocator = arena.allocate(Vma.C_POINTER);
+                int res = Vma.vmaCreateAllocator(createInfo, pAllocator);
+                if (res != Vulkan.VK_SUCCESS()) {
+                    LOGGER.warn("[VulkanVmaAllocator] vmaCreateAllocator returned {} — falling back to direct vkAllocateMemory.", res);
+                    return false;
+                }
+                long allocAddr = pAllocator.get(ValueLayout.JAVA_LONG, 0);
+                if (allocAddr == 0L) {
+                    return false;
+                }
+                this.device = device;
+                this.allocator = MemorySegment.ofAddress(allocAddr);
+                this.memoryHeapCount = Math.max(1, Math.min(VK_MAX_MEMORY_HEAPS, memoryHeapCount));
+                this.initialized.set(true);
+
+                // Parse optional user -Djz.mem.vmaBudgetMb=<N> & -Djz.mem.vramPreTouch=<true|false>
+                this.configuredBudgetCapBytes = parseVmaBudgetCapBytes();
+                boolean preTouch = Boolean.getBoolean("jz.mem.vramPreTouch");
+                if (preTouch) {
+                    preTouchInitialVramBlock(Math.min(vmaBlockBytes, 64L * 1024L * 1024L));
+                }
+
+                HeapBudgetSummary budget = queryHeapBudgets();
+                LOGGER.info("[VulkanVmaAllocator] Active (handle=0x{}, heaps={}, initialUsage={} MB, budget={} MB, userBudgetCapMB={}, vramPreTouch={})",
+                        Long.toHexString(allocAddr),
+                        this.memoryHeapCount,
+                        budget.totalUsageBytes() / (1024L * 1024L),
+                        budget.totalBudgetBytes() / (1024L * 1024L),
+                        this.configuredBudgetCapBytes / (1024L * 1024L),
+                        this.vramPreTouchExecuted);
+                return true;
+            }
+        } catch (Throwable t) {
+            LOGGER.warn("[VulkanVmaAllocator] VMA native init skipped ({}); using fallback allocator.", t.getMessage());
+            this.allocator = MemorySegment.NULL;
+            this.initialized.set(false);
+            return false;
+        }
+    }
+
     public HeapBudgetSummary queryHeapBudgets() {
         if (!isAvailable()) {
             return new HeapBudgetSummary(0, 0L, 0L);
@@ -390,9 +412,41 @@ public final class VulkanVmaAllocator {
                 totalUsage += VmaBudget.usage(b);
                 totalBudget += VmaBudget.budget(b);
             }
+            if (configuredBudgetCapBytes > 0L && totalBudget > configuredBudgetCapBytes) {
+                totalBudget = configuredBudgetCapBytes;
+            }
             return new HeapBudgetSummary(memoryHeapCount, totalUsage, totalBudget);
         } catch (Throwable t) {
             return new HeapBudgetSummary(0, 0L, 0L);
+        }
+    }
+
+    public long getConfiguredBudgetCapBytes() {
+        return configuredBudgetCapBytes;
+    }
+
+    public boolean isVramPreTouchExecuted() {
+        return vramPreTouchExecuted;
+    }
+
+    /**
+     * Optionally warms/pre-touches one initial DEVICE_LOCAL VMA heap block at startup when
+     * {@code -Djz.mem.vramPreTouch=true} is enabled, without capping subsequent dynamic growth.
+     */
+    private void preTouchInitialVramBlock(long warmBytes) {
+        if (!isAvailable() || warmBytes <= 0L) return;
+        try {
+            var carrier = allocateBuffer(
+                    warmBytes,
+                    32 /* STORAGE_BUFFER */ | 1 /* TRANSFER_SRC */ | 2 /* TRANSFER_DST */,
+                    1 /* DEVICE_LOCAL */,
+                    false, 0, -1, -1);
+            if (carrier != null) {
+                carrier.close();
+                this.vramPreTouchExecuted = true;
+            }
+        } catch (Throwable t) {
+            LOGGER.debug("[VulkanVmaAllocator] Optional vramPreTouch skipped: {}", t.getMessage());
         }
     }
 

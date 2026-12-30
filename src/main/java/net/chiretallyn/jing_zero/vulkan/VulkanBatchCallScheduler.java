@@ -287,7 +287,7 @@ public final class VulkanBatchCallScheduler {
     }
 
     private static final class ThreadScratch {
-        final Arena arena = TbbArena.ofAuto();
+        final Arena arena = net.chiretallyn.jing_zero.memory.JZMemoryEngine.createManagedThreadScratchArena();
         MemorySegment barrierStaging;
         int barrierCapacity = 64;
         MemorySegment bufferCopyStaging;

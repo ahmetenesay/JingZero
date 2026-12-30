@@ -108,21 +108,49 @@ public final class JvmTopologyArgAdvisor {
         int ramGb = Math.max(4, topo.totalRamGb());
         int cacheLine = (topo.cacheLineBytes() == 128) ? 128 : 64;
 
-        // 1. RAM-scaled heap bounds (-Xms / -Xmx) — leaves ample headroom for OS + native VRAM staging
+        // 1. Dynamic Dual-Heap Ceiling (-Xms / -Xmx on-heap + MaxDirectMemorySize / TBB / VMA off-heap)
+        //    Non-SC dynamic growth is preserved; ShenandoahRegionSize prevents large DOD/SoA arrays
+        //    from falling into humongous allocations.
         int xmsGb;
         int xmxGb;
+        int offHeapDirectGb;
+        int shenandoahRegionMb;
+        int tbbSoftLimitMb;
+        int vmaBudgetMb;
         if (ramGb >= 60) {
             xmsGb = 4;
             xmxGb = 10;
+            offHeapDirectGb = 8;
+            shenandoahRegionMb = 16;
+            tbbSoftLimitMb = 6144;
+            vmaBudgetMb = 10240;
         } else if (ramGb >= 28) {
             xmsGb = 2;
             xmxGb = 6;
+            offHeapDirectGb = 4;
+            shenandoahRegionMb = 16;
+            tbbSoftLimitMb = 4096;
+            vmaBudgetMb = 8192;
         } else if (ramGb >= 15) {
             xmsGb = 2;
             xmxGb = 4;
+            offHeapDirectGb = 3;
+            shenandoahRegionMb = 8;
+            tbbSoftLimitMb = 2560;
+            vmaBudgetMb = 5120;
         } else {
             xmsGb = 2;
             xmxGb = 3;
+            offHeapDirectGb = 2;
+            shenandoahRegionMb = 8;
+            tbbSoftLimitMb = 1536;
+            vmaBudgetMb = 3072;
+        }
+
+        // Scale VMA budget hint conservatively if live GPU VRAM was already reported by HardwareMonitor
+        long detectedVramMb = Math.round(HardwareMonitor.vramTotalGb * 1024.0f);
+        if (detectedVramMb >= 2048L) {
+            vmaBudgetMb = (int) Math.max(1536L, Math.round(detectedVramMb * 0.85));
         }
 
         // 2. Topology-scaled compiler & Generational Shenandoah GC threads
@@ -146,15 +174,23 @@ public final class JvmTopologyArgAdvisor {
         args.add("-XX:+UnlockExperimentalVMOptions");
         args.add("-XX:+UnlockDiagnosticVMOptions");
 
-        // Topology-scaled Memory & Heap (no -XX:+AlwaysPreTouch: avoids eager uncommitted region pretouch SIGSEGV under Windows commit pressure)
+        // Topology-scaled Dual-Heap Memory (no -XX:+AlwaysPreTouch: avoids eager uncommitted region pretouch SIGSEGV under Windows commit pressure)
         args.add("-Xms" + xmsGb + "G");
         args.add("-Xmx" + xmxGb + "G");
+        args.add("-XX:MaxDirectMemorySize=" + offHeapDirectGb + "G");
 
-        // Generational Shenandoah GC
+        // Generational Shenandoah GC (RegionSize prevents large DOD/SoA primitive arrays from becoming humongous)
         args.add("-XX:+UseShenandoahGC");
         args.add("-XX:ShenandoahGCMode=generational");
         args.add("-XX:ShenandoahGCHeuristics=adaptive");
+        args.add("-XX:ShenandoahRegionSize=" + shenandoahRegionMb + "m");
         args.add("-XX:+ExplicitGCInvokesConcurrent");
+
+        // User-tunable native off-heap & VMA budgets (-Djz.mem.*)
+        args.add("-Djz.mem.tbbSoftLimitMb=" + tbbSoftLimitMb);
+        args.add("-Djz.mem.tbbHugeThresholdKb=64");
+        args.add("-Djz.mem.vmaBudgetMb=" + vmaBudgetMb);
+        args.add("-Djz.mem.vramPreTouch=false");
 
         // Metaspace & CodeCache (right-sized for Panama FFM + oneAPI + Vulkan + Skia without virtual commit bloat)
         args.add("-XX:CompressedClassSpaceSize=512M");
@@ -227,6 +263,10 @@ public final class JvmTopologyArgAdvisor {
 
         Map<String, String> dynamicSummary = new LinkedHashMap<>();
         dynamicSummary.put("-Xms / -Xmx", xmsGb + "G / " + xmxGb + "G (" + ramGb + " GB RAM)");
+        dynamicSummary.put("MaxDirectMemorySize", offHeapDirectGb + "G");
+        dynamicSummary.put("ShenandoahRegionSize", shenandoahRegionMb + "m");
+        dynamicSummary.put("jz.mem.tbbSoftLimitMb", Integer.toString(tbbSoftLimitMb));
+        dynamicSummary.put("jz.mem.vmaBudgetMb", Integer.toString(vmaBudgetMb));
         dynamicSummary.put("CICompilerCount", Integer.toString(ciCompilerCount));
         dynamicSummary.put("ParallelGCThreads", Integer.toString(parallelGcThreads));
         dynamicSummary.put("ConcGCThreads", Integer.toString(concGcThreads));
@@ -256,7 +296,7 @@ public final class JvmTopologyArgAdvisor {
             }
             StringBuilder sb = new StringBuilder(1536);
             sb.append("# JingZero Topology-Tuned JVM Argument Cache (Auto-generated)\n");
-            sb.append("# Copy the 'recommendedArgs' line into your Minecraft Launcher JVM Arguments.\n");
+            sb.append("# Paste 'recommendedArgs' into your standard launcher (Prism / Modrinth / CurseForge / Vanilla) JVM Arguments.\n");
             sb.append("topologyFingerprint=").append(profile.fingerprint()).append('\n');
             sb.append("cpuName=").append(profile.topology().cpuName()).append('\n');
             sb.append("architecture=").append(profile.topology().architectureName()).append('\n');

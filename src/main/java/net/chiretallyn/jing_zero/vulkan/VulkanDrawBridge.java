@@ -1241,6 +1241,8 @@ public final class VulkanDrawBridge {
 
         var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();
         long profT0 = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_VULKAN, "VulkanDrawBridge::flush");
+        boolean dynamicRenderingBegun = false;
+        boolean legacyRenderPassBegun = false;
         try {
             long cmdAddr = cmd.address();
             var offscreenTexMgr = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.getInstance();
@@ -1297,7 +1299,8 @@ public final class VulkanDrawBridge {
                     barCount++;
                 }
                 int dstStageMask = Vulkan.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT()
-                        | Vulkan.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT();
+                        | Vulkan.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT()
+                        | Vulkan.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT();
                 if (hasGaneshOverlay) {
                     VulkanBatchCallScheduler.writeImageBarrier(bars, barCount, ganeshImgAddr,
                             2 /* COLOR_ATTACHMENT_OPTIMAL */, 5 /* SHADER_READ_ONLY_OPTIMAL */,
@@ -1316,6 +1319,7 @@ public final class VulkanDrawBridge {
 
                 pipe.beginDynamicRendering(cmd, colorView, pipe.getDepthImageView(),
                         width, height, true, 0.058f, 0.066f, 0.102f, 1.0f, true);
+                dynamicRenderingBegun = true;
             } else {
                 if (hasGaneshOverlay) {
                     VulkanBatchCallScheduler sched = VulkanBatchCallScheduler.getInstance();
@@ -1338,6 +1342,7 @@ public final class VulkanDrawBridge {
                 VkExtent2D.width(VkRect2D.extent(renderArea), width);
                 VkExtent2D.height(VkRect2D.extent(renderArea), height);
                 VulkanFastCmd.cmdBeginRenderPass(cmdAddr, pRenderPassBegin.address(), 0 /* VK_SUBPASS_CONTENTS_INLINE */);
+                legacyRenderPassBegun = true;
             }
 
             // 2. Set Dynamic Viewport & Scissor
@@ -1356,7 +1361,12 @@ public final class VulkanDrawBridge {
 
             // 3. Render Coalesced Batches + Terrain Meshlets
             net.chiretallyn.jing_zero.shader.ShaderSystem ss = net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance();
-            boolean inWorldNow = (net.minecraft.client.Minecraft.getInstance().level != null);
+            net.minecraft.client.Minecraft mcSafe = null;
+            try {
+                mcSafe = net.minecraft.client.Minecraft.getInstance();
+            } catch (Throwable ignored) {
+            }
+            boolean inWorldNow = (mcSafe != null && mcSafe.level != null);
             boolean rtActive = ss.didRtProduceFrame()
                     || (ss.hasValidRtCompositeForInWorld()
                     && inWorldNow
@@ -1418,7 +1428,7 @@ public final class VulkanDrawBridge {
                 boolean lastScissorOn = false;
                 int lastScX = 0, lastScY = 0, lastScW = width, lastScH = height;
                 int diagBlockAtlasId = texMgr.getBlockAtlasTextureId();
-                boolean inGuiScreen = (net.minecraft.client.Minecraft.getInstance().screen != null);
+                boolean inGuiScreen = (mcSafe != null && mcSafe.screen != null);
                 for (int b = 0; b < batchCount; b++) {
                     if (batchTargetFboTexId[b] > 0) {
                         continue;
@@ -1629,13 +1639,23 @@ public final class VulkanDrawBridge {
             // 4. End Render Pass / Dynamic Rendering, run optional post-tonemap LDR DeepDVC, & ALWAYS transition
             //    swapchain directly to PRESENT_SRC_KHR inside the main command buffer (ZERO post-submit stalls!)
             var swapchainObj = ctx.getSwapchain();
-            boolean runPostTonemapDeepDvc = useDynamicRendering && rtActive && ss.isDeepDvcEnabled()
+            boolean inMenuOrGui = false;
+            try {
+                var mcInst = net.minecraft.client.Minecraft.getInstance();
+                inMenuOrGui = (mcInst != null && mcInst.screen != null);
+            } catch (Throwable ignored) {
+            }
+            // Never apply Streamline DeepDVC over open menus/settings/inventories, and never run
+            // sl.deepdvc.dll 2.14.16 in-place over BGRA8 swapchain UI (prevents progressive menu &
+            // stationary sky/bread gamma runaway).
+            boolean runPostTonemapDeepDvc = useDynamicRendering && rtActive && !inMenuOrGui && ss.isDeepDvcEnabled()
                     && swapchainObj != null && (swapchainObj.getImageUsageFlags() & 8 /* STORAGE_BIT */) != 0
                     && colorView != null && !colorView.equals(MemorySegment.NULL)
                     && VulkanDlssUpscaler.getInstance().isReady()
                     && !VulkanDlssUpscaler.getInstance().hasFailedBind();
             if (useDynamicRendering) {
                 pipe.endDynamicRendering(cmd);
+                dynamicRenderingBegun = false;
                 VulkanBatchCallScheduler sched = VulkanBatchCallScheduler.getInstance();
                 if (runPostTonemapDeepDvc) {
                     // Transition tonemapped LDR UNORM swapchain COLOR_ATTACHMENT_OPTIMAL -> GENERAL for DeepDVC
@@ -1701,6 +1721,7 @@ public final class VulkanDrawBridge {
                 this.leftSwapchainInColorAttachment = false;
             } else {
                 VulkanFastCmd.cmdEndRenderPass(cmdAddr);
+                legacyRenderPassBegun = false;
                 if (hasGaneshOverlay) {
                     VulkanBatchCallScheduler sched = VulkanBatchCallScheduler.getInstance();
                     MemorySegment bar = sched.borrowImageBarrierArray(1);
@@ -1716,6 +1737,18 @@ public final class VulkanDrawBridge {
                 this.leftSwapchainInColorAttachment = false;
             }
         } finally {
+            // Safety invariant (VUID-vkEndCommandBuffer-commandBuffer-00060): never leave an open render pass on exception
+            if (dynamicRenderingBegun) {
+                try {
+                    pipe.endDynamicRendering(cmd);
+                } catch (Throwable ignored) {
+                }
+            } else if (legacyRenderPassBegun) {
+                try {
+                    VulkanFastCmd.cmdEndRenderPass(cmd.address());
+                } catch (Throwable ignored) {
+                }
+            }
             // 5. Reset frame state and sync streaming slot cleanly with VulkanContext frame ring
             currentVertexOffset = 0L;
             currentIndexOffset = 0L;

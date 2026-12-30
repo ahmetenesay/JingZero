@@ -35,18 +35,109 @@ public final class JZRichTooltipRenderer {
     public static final long FADE_DURATION_NANOS = 300_000_000L; // 0.3 seconds smooth fade-in / fade-out
     public static final float CURSOR_OFFSET_PX = 4.0f; // Snug placement directly beside cursor tip
 
-    // Warm Brown Skia Vector Tooltip Palette (100% procedural, zero textures)
-    public static final int BROWN_BALLOON_TOP = 0xF52C1C12; // Rich mahogany-espresso top
-    public static final int BROWN_BALLOON_BOT = 0xF519100A; // Deep umber bottom
-    public static final int BROWN_BALLOON_BORDER = 0xFF6E4A2D; // Warm walnut outer rim
-    public static final int BROWN_BALLOON_BEVEL = 0xFF9C7046; // Bronze inner bevel hairline
-    public static final int BROWN_ACCENT_RIBBON = 0xFFB08152; // Top highlight ribbon
-    public static final int BROWN_RIVET_BRASS = 0xFFC49A6C; // Corner brass rivets
-    public static final int BROWN_TEXT_PRIMARY = 0xFFF2E6D6; // Warm parchment cream
-    public static final int BROWN_TEXT_DIM = 0xFFD9C3A8; // Warm sand diagram text
-    public static final int BROWN_BULLET_DOT = 0xFFCC9C6A; // Bronze-tan bullet marker
-    public static final int BROWN_DIAGRAM_BG = 0xFF21150E; // Dark cocoa inset panel
-    public static final int BROWN_DIAGRAM_BORDER = 0xFF6B482C; // Walnut diagram frame
+    // Menu Rich Tooltip Palette — STRICTLY unused/rarest Acacia & Dark Diamond Blue tones from JZVideoPalette
+    public static final int CARD_BODY_TOP = JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_00002A, 0xF5);
+    public static final int CARD_BODY_BOT = JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_00000F, 0xF8);
+    public static final int CARD_HEADER_TOP = JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_00214A, 0xFA);
+    public static final int CARD_HEADER_BOT = JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_000722, 0xF8);
+    public static final int CARD_BORDER_OUTER = JZVideoPalette.PALETTE_133A72;
+    public static final int CARD_BORDER_INNER = JZVideoPalette.PALETTE_000F5C;
+    public static final int CARD_DIVIDER_SOLID = JZVideoPalette.PALETTE_002258;
+    public static final int CARD_DIVIDER_DASH = JZVideoPalette.PALETTE_504B40;
+    public static final int CARD_ACCENT_BAR = JZVideoPalette.PALETTE_133A72;
+    public static final int CARD_BADGE_BG = JZVideoPalette.PALETTE_000936;
+    public static final int CARD_BADGE_BORDER = JZVideoPalette.PALETTE_133A72;
+    public static final int CARD_FOOTER_BG = JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_000020, 0xFA);
+    public static final int CARD_FOOTER_BORDER = JZVideoPalette.PALETTE_002258;
+    public static final int CARD_DIAGRAM_BG = JZVideoPalette.PALETTE_000020;
+    public static final int CARD_DIAGRAM_BORDER = JZVideoPalette.PALETTE_071953;
+    public static final int CARD_TEXT_TITLE = JZVideoPalette.PALETTE_8D8477;
+    public static final int CARD_TEXT_PRIMARY = JZVideoPalette.PALETTE_8D8477;
+    public static final int CARD_TEXT_DIM = JZVideoPalette.PALETTE_7B7368;
+    public static final int CARD_TEXT_MUTED = JZVideoPalette.PALETTE_7A7164;
+
+    // Performance Impact Diamond Colors (strictly pure 255 Red / Yellow / Green)
+    public static final int PERF_COLOR_HEAVY = 0xFFFF0000;
+    public static final int PERF_COLOR_MEDIUM = 0xFFFFFF00;
+    public static final int PERF_COLOR_LIGHT = 0xFF00FF00;
+
+    // Legacy constants retained for binary/fallback compatibility
+    public static final int BROWN_BALLOON_TOP = CARD_HEADER_TOP;
+    public static final int BROWN_BALLOON_BOT = CARD_BODY_BOT;
+    public static final int BROWN_BALLOON_BORDER = CARD_BORDER_OUTER;
+    public static final int BROWN_BALLOON_BEVEL = CARD_BORDER_INNER;
+    public static final int BROWN_ACCENT_RIBBON = CARD_ACCENT_BAR;
+    public static final int BROWN_RIVET_BRASS = CARD_TEXT_MUTED;
+    public static final int BROWN_TEXT_PRIMARY = CARD_TEXT_PRIMARY;
+    public static final int BROWN_TEXT_DIM = CARD_TEXT_DIM;
+    public static final int BROWN_BULLET_DOT = CARD_ACCENT_BAR;
+    public static final int BROWN_DIAGRAM_BG = CARD_DIAGRAM_BG;
+    public static final int BROWN_DIAGRAM_BORDER = CARD_DIAGRAM_BORDER;
+
+    public static PerfTier classifyPerfTier(String title, String rawText) {
+        String s = ((title == null ? "" : title) + " " + (rawText == null ? "" : rawText)).toLowerCase(Locale.ROOT);
+        if (s.contains("rt") || s.contains("ışın izleme") || s.contains("ray") || s.contains("bounce")
+                || s.contains("spp") || s.contains("dlaa") || s.contains("10048") || s.contains("zstd")
+                || s.contains("embree") || s.contains("path tracing") || s.contains("çözünürlük ölçeği")
+                || s.contains("8x") || s.contains("ultra") || s.contains("kırılma") || s.contains("fracture")
+                || s.contains("oidn") || s.contains("deepdvc") || s.contains("culling")) {
+            return PerfTier.HEAVY;
+        }
+        if (s.contains("dlss") || s.contains("xess") || s.contains("denois") || s.contains("gürültü")
+                || s.contains("gölge") || s.contains("shadow") || s.contains("bulut") || s.contains("cloud")
+                || s.contains("dh") || s.contains("lod") || s.contains("bepu") || s.contains("fizik")
+                || s.contains("sis") || s.contains("fog") || s.contains("yansıma") || s.contains("pom")
+                || s.contains("igpu") || s.contains("dgpu") || s.contains("thread") || s.contains("iş parçacığı")
+                || s.contains("ses") || s.contains("audio") || s.contains("akustik") || s.contains("ao")) {
+            return PerfTier.MEDIUM;
+        }
+        return PerfTier.LIGHT;
+    }
+
+    private static String extractCleanWidgetTitle(AbstractWidget widget) {
+        if (widget == null || widget.getMessage() == null) return "";
+        String msg = widget.getMessage().getString();
+        if (msg == null || msg.isBlank()) return "";
+        String cleaned = msg.replaceAll("§[0-9a-fk-or]", "").trim();
+        int colon = cleaned.indexOf(':');
+        if (colon > 2 && colon < 48) {
+            cleaned = cleaned.substring(0, colon).trim();
+        }
+        return cleaned;
+    }
+
+    /**
+     * Shared hover tracker helper used by Video and Audio settings screens.
+     * Delays tooltip display for 500 ms (0.5 s) and suppresses when an open dropdown menu covers the cursor.
+     */
+    public static void updateHoverFromWidgets(
+            HoverTracker tracker,
+            List<AbstractWidget> rightWidgets,
+            List<CyberDropdownWidget> openDropdowns,
+            Function<AbstractWidget, String> descResolver,
+            int mouseX,
+            int mouseY
+    ) {
+        if (tracker == null) return;
+        for (CyberDropdownWidget drop : openDropdowns) {
+            if (drop.isOpen() && drop.isPopupMouseOver(mouseX, mouseY)) {
+                tracker.clear();
+                return;
+            }
+        }
+        for (AbstractWidget w : rightWidgets) {
+            if (w.visible
+                    && mouseX >= w.getX() && mouseX < w.getX() + w.getWidth()
+                    && mouseY >= w.getY() && mouseY < w.getY() + w.getHeight()) {
+                String desc = descResolver.apply(w);
+                String title = extractCleanWidgetTitle(w);
+                tracker.updateWithWidget(w, title, desc, mouseX, mouseY,
+                        w.getX(), w.getY(), w.getWidth(), w.getHeight());
+                return;
+            }
+        }
+        tracker.clear();
+    }
 
     // Strict Standard Grayscale Palette for Markdown Tables (R == G == B)
     public static final int GRAY_BALLOON_BG = 0xF0181818;
@@ -77,46 +168,6 @@ public final class JZRichTooltipRenderer {
     private JZRichTooltipRenderer() {
     }
 
-    /**
-     * Shared hover tracker helper used by Video and Audio settings screens.
-     * Delays tooltip display for 500 ms (0.5 s) and suppresses when an open dropdown menu covers the cursor.
-     */
-    public static void updateHoverFromWidgets(
-            HoverTracker tracker,
-            List<AbstractWidget> rightWidgets,
-            List<CyberDropdownWidget> openDropdowns,
-            Function<AbstractWidget, String> descResolver,
-            int mouseX,
-            int mouseY
-    ) {
-        if (tracker == null) return;
-        for (CyberDropdownWidget drop : openDropdowns) {
-            if (drop.isOpen() && drop.isPopupMouseOver(mouseX, mouseY)) {
-                tracker.clear();
-                return;
-            }
-        }
-        for (AbstractWidget w : rightWidgets) {
-            if (w.visible
-                    && mouseX >= w.getX() && mouseX < w.getX() + w.getWidth()
-                    && mouseY >= w.getY() && mouseY < w.getY() + w.getHeight()) {
-                String desc = descResolver.apply(w);
-                tracker.update(w, desc, mouseX, mouseY);
-                return;
-            }
-        }
-        tracker.clear();
-    }
-
-    public static String defaultWidgetDescription(AbstractWidget widget) {
-        if (widget instanceof CyberSliderWidget s) return s.getDescription();
-        if (widget instanceof CyberSwitchWidget sw) return sw.getDescription();
-        if (widget instanceof CyberDropdownWidget d) return d.getDescription();
-        if (widget instanceof CyberHexInputWidget h) return h.getDescription();
-        if (widget instanceof CyberCollapsibleGroupWidget g) return g.getDescription();
-        return null;
-    }
-
     public static void renderOverlayIfReady(
             Skia2DRenderer skia,
             GuiGraphics guiGraphics,
@@ -135,11 +186,36 @@ public final class JZRichTooltipRenderer {
             int anchorX = tracker.isReadyToShow() ? mouseX : tracker.getLastAnchorX(mouseX);
             int anchorY = tracker.isReadyToShow() ? mouseY : tracker.getLastAnchorY(mouseY);
             if (skia != null && skia.isVectorUiReady()) {
-                renderSkiaTooltip(skia, text, anchorX, anchorY, screenW, screenH, alpha);
+                renderSkiaTooltip(skia, tracker.getRenderedTitle(), text,
+                        anchorX, anchorY,
+                        tracker.getWidgetX(), tracker.getWidgetY(),
+                        tracker.getWidgetW(), tracker.getWidgetH(),
+                        screenW, screenH, alpha);
             } else {
                 renderFallbackTooltip(guiGraphics, font, text, anchorX, anchorY, screenW, screenH, alpha);
             }
         }
+    }
+
+    public static String defaultWidgetDescription(AbstractWidget widget) {
+        if (widget instanceof CyberSliderWidget s) return s.getDescription();
+        if (widget instanceof CyberSwitchWidget sw) return sw.getDescription();
+        if (widget instanceof CyberDropdownWidget d) return d.getDescription();
+        if (widget instanceof CyberHexInputWidget h) return h.getDescription();
+        if (widget instanceof CyberCollapsibleGroupWidget g) return g.getDescription();
+        return null;
+    }
+
+    public static void renderSkiaTooltip(
+            Skia2DRenderer skia,
+            String rawText,
+            int mouseX,
+            int mouseY,
+            int screenW,
+            int screenH,
+            float alpha
+    ) {
+        renderSkiaTooltip(skia, "", rawText, mouseX, mouseY, -1, -1, 0, 0, screenW, screenH, alpha);
     }
 
     /**
@@ -508,9 +584,14 @@ public final class JZRichTooltipRenderer {
 
     public static void renderSkiaTooltip(
             Skia2DRenderer skia,
+            String title,
             String rawText,
             int mouseX,
             int mouseY,
+            int widgetX,
+            int widgetY,
+            int widgetW,
+            int widgetH,
             int screenW,
             int screenH,
             float alpha
@@ -519,7 +600,42 @@ public final class JZRichTooltipRenderer {
         if (skia == null || rawText == null || rawText.isBlank() || a <= 0.005f) {
             return;
         }
-        TooltipLayout layout = computeLayout(rawText, mouseX, mouseY, screenW, screenH, new TextMeasurer() {
+
+        // Separate optional explicit usage line ("Kullanım:" / "Usage:") so body mirrors Screenshot 2
+        String displayTitle = (title != null && !title.isBlank()) ? title.trim() : deriveShortTitle(rawText);
+        PerfTier tier = classifyPerfTier(displayTitle, rawText);
+        String bodyRaw = rawText;
+        String usageText = null;
+        String[] rawSplit = rawText.replace("\r\n", "\n").split("\n");
+        StringBuilder bodyBuilder = new StringBuilder();
+        for (String ln : rawSplit) {
+            String tr = ln.trim();
+            if (usageText == null && (tr.startsWith("Kullanım:") || tr.startsWith("Kullanim:")
+                    || tr.startsWith("Usage:") || tr.startsWith("› Kullanım:"))) {
+                usageText = tr.replaceFirst("^(›\\s*)?(Kullanım|Kullanim|Usage):\\s*", "").trim();
+            } else {
+                if (!bodyBuilder.isEmpty()) bodyBuilder.append('\n');
+                bodyBuilder.append(ln);
+            }
+        }
+        if (!bodyBuilder.isEmpty()) {
+            bodyRaw = bodyBuilder.toString();
+        }
+        if (usageText == null || usageText.isBlank()) {
+            usageText = switch (tier) {
+                case HEAVY ->
+                        "Yüksek görsel kalite sağlar; düşük VRAM/GPU sistemlerde kare hızını belirgin etkileyebilir.";
+                case MEDIUM ->
+                        "Görsel doğruluk ve performans arasında dengeli ayar; RTX 3060 sınıfında önerilen aralık.";
+                case LIGHT -> "Kare süresine ihmal edilebilir etki; anında devreye alınabilir hafif sistem ayarı.";
+            };
+        }
+
+        float maxScreenAllowedW = Math.max(200.0f, screenW - 28.0f);
+        float targetCardW = Math.min(maxScreenAllowedW, Math.max(265.0f, Math.min(390.0f, screenW * 0.42f)));
+        float innerW = targetCardW - BALLOON_PAD_X * 2.0f - 6.0f;
+
+        TooltipLayout layout = computeLayout(bodyRaw, mouseX, mouseY, screenW, screenH, new TextMeasurer() {
             @Override
             public float measure(String text, boolean bold) {
                 return skia.measureTextWidth(text, bold);
@@ -534,76 +650,251 @@ public final class JZRichTooltipRenderer {
             return;
         }
 
-        // Subtle 2.5px vertical glide-in coupled with smoothstep alpha
-        float bx = layout.x();
-        float by = layout.y() + (1.0f - a) * 2.5f;
-        float bw = layout.width();
-        float bh = layout.height();
+        // Allow card to widen dynamically for wide Markdown tables / ASCII diagrams
+        float bw = Math.min(maxScreenAllowedW, Math.max(targetCardW, layout.width() + 8.0f));
+        float contentW = bw - BALLOON_PAD_X * 2.0f - 6.0f;
 
-        int bgBot = JZUiAnimator.scaleAlpha(BROWN_BALLOON_BOT, a);
-        int bgTop = JZUiAnimator.scaleAlpha(BROWN_BALLOON_TOP, a);
-        int borderCol = JZUiAnimator.scaleAlpha(BROWN_BALLOON_BORDER, a);
-        int bevelCol = JZUiAnimator.scaleAlpha(BROWN_BALLOON_BEVEL, a);
-        int ribbonCol = JZUiAnimator.scaleAlpha(BROWN_ACCENT_RIBBON, a);
-        int rivetCol = JZUiAnimator.scaleAlpha(BROWN_RIVET_BRASS, a);
-        int textPrimary = JZUiAnimator.scaleAlpha(BROWN_TEXT_PRIMARY, a);
-        int textDim = JZUiAnimator.scaleAlpha(BROWN_TEXT_DIM, a);
-        int bulletDot = JZUiAnimator.scaleAlpha(BROWN_BULLET_DOT, a);
-        int diagBg = JZUiAnimator.scaleAlpha(BROWN_DIAGRAM_BG, a);
-        int diagBorder = JZUiAnimator.scaleAlpha(BROWN_DIAGRAM_BORDER, a);
+        // Measure Header (diamond + title + hatch + pill badge)
+        String badgeText = tier.badge;
+        float badgeW = Math.max(46.0f, skia.measureTextWidth(badgeText, true) + 14.0f);
+        float badgeH = 14.5f;
+        float hatchW = 24.0f;
+        float titleMaxW = Math.max(80.0f, bw - 30.0f - badgeW - hatchW - 14.0f);
+        List<String> titleLines = skia.wrapLines(displayTitle, titleMaxW);
+        if (titleLines.size() > 2) {
+            titleLines = List.of(titleLines.get(0), skia.truncateToWidth(titleLines.get(1), titleMaxW, true));
+        }
+        float headerH = Math.max(26.0f, 11.0f + titleLines.size() * 11.2f);
+
+        // Measure Body blocks
+        float bodyH = 0.0f;
+        for (int i = 0; i < layout.blocks().size(); i++) {
+            if (i > 0) bodyH += 4.5f;
+            bodyH += layout.blocks().get(i).height();
+        }
+
+        // Measure Usage ("› Kullanım:") section
+        float usageLabelW = skia.measureTextWidth("Kullanım:", true) + 13.0f;
+        List<String> usageLines = skia.wrapLines(usageText, Math.max(90.0f, contentW - usageLabelW));
+        float usageH = Math.max(LINE_H, usageLines.size() * LINE_H);
+
+        // Footer callout bar
+        String footerText = switch (tier) {
+            case HEAVY -> "Yüksek Maliyetli Özellik • GPU/CPU Yükünü Artırır";
+            case MEDIUM -> "Dengeli Özellik • Orta Düzey Donanım Kullanımı";
+            case LIGHT -> "Sıfır/Düşük Yük • Anında Etkinleşen Hafif Ayar";
+        };
+        float footerH = 22.0f;
+
+        float totalH = headerH + 8.0f + bodyH + 11.0f + usageH + 9.0f + footerH + 8.0f;
+        float bh = Math.min(screenH - 16.0f, totalH);
+
+        // Anchor beside the hovered option row (NOT fixed to cursor tip!) so pointer arrow aims at widget center
+        boolean hasWidget = (widgetW > 0 && widgetH > 0 && widgetX >= 0 && widgetY >= 0);
+        float targetRowCenterY = hasWidget ? (widgetY + widgetH * 0.5f) : (float) mouseY;
+        float gap = 10.0f;
+        float bx;
+        boolean pointLeft;
+        if (hasWidget) {
+            if (widgetX + widgetW + gap + bw <= screenW - 8.0f) {
+                bx = widgetX + widgetW + gap;
+                pointLeft = true;
+            } else if (widgetX - gap - bw >= 8.0f) {
+                bx = widgetX - gap - bw;
+                pointLeft = false;
+            } else {
+                bx = Math.max(8.0f, Math.min(screenW - bw - 8.0f, mouseX + 8.0f));
+                pointLeft = (bx >= mouseX);
+            }
+        } else {
+            bx = layout.x();
+            pointLeft = (bx >= mouseX);
+        }
+        // Vertically center around the hovered option row, clamped cleanly inside viewport
+        float by = Math.max(8.0f, Math.min(screenH - bh - 8.0f, targetRowCenterY - bh * 0.42f));
+        by += (1.0f - a) * 2.5f;
+
+        // Variable triangular pointer arrow Y tracks the exact hovered option row center inside body bounds
+        float bodyTop = by + headerH + 1.0f;
+        float bodyBot = by + bh - 6.0f;
+        float arrowY = Math.max(bodyTop + 10.0f, Math.min(bodyBot - 10.0f, targetRowCenterY));
+
+        int bodyTopCol = JZUiAnimator.scaleAlpha(CARD_BODY_TOP, a);
+        int bodyBotCol = JZUiAnimator.scaleAlpha(CARD_BODY_BOT, a);
+        int hdrTopCol = JZUiAnimator.scaleAlpha(CARD_HEADER_TOP, a);
+        int hdrBotCol = JZUiAnimator.scaleAlpha(CARD_HEADER_BOT, a);
+        int outerRim = JZUiAnimator.scaleAlpha(CARD_BORDER_OUTER, a);
+        int innerBevel = JZUiAnimator.scaleAlpha(CARD_BORDER_INNER, a);
+        int solidDiv = JZUiAnimator.scaleAlpha(CARD_DIVIDER_SOLID, a);
+        int dashDiv = JZUiAnimator.scaleAlpha(CARD_DIVIDER_DASH, a);
+        int accentCol = JZUiAnimator.scaleAlpha(CARD_ACCENT_BAR, a);
+        int badgeBg = JZUiAnimator.scaleAlpha(CARD_BADGE_BG, a);
+        int badgeBorder = JZUiAnimator.scaleAlpha(CARD_BADGE_BORDER, a);
+        int footerBg = JZUiAnimator.scaleAlpha(CARD_FOOTER_BG, a);
+        int footerBorder = JZUiAnimator.scaleAlpha(CARD_FOOTER_BORDER, a);
+        int diagBg = JZUiAnimator.scaleAlpha(CARD_DIAGRAM_BG, a);
+        int diagBorder = JZUiAnimator.scaleAlpha(CARD_DIAGRAM_BORDER, a);
+        int textTitle = JZUiAnimator.scaleAlpha(CARD_TEXT_TITLE, a);
+        int textPrimary = JZUiAnimator.scaleAlpha(CARD_TEXT_PRIMARY, a);
+        int textDim = JZUiAnimator.scaleAlpha(CARD_TEXT_DIM, a);
+        int textMuted = JZUiAnimator.scaleAlpha(CARD_TEXT_MUTED, a);
+        int perfDiamondCol = JZUiAnimator.scaleAlpha(tier.rgb, a);
         boolean drawShadow = a >= 0.35f;
 
-        // 100% Procedural Brown Skia Vector Tooltip Frame (zero textures)
-        skia.drawVectorCard(bx, by, bw, bh, 6.0f, bgBot, borderCol, 1.35f, drawShadow);
-        skia.drawVectorVerticalFade(bx + 2.0f, by + 2.0f, Math.max(0f, bw - 4.0f), Math.max(0f, bh - 4.0f),
-                bgTop, bgBot, 12);
-        skia.drawVectorRoundRectOutline(bx + 2.0f, by + 2.0f, Math.max(0f, bw - 4.0f), Math.max(0f, bh - 4.0f),
-                4.5f, bevelCol, 0.85f);
-        // Subtle warm bronze top accent bar + corner rivets
-        skia.drawVectorLine(bx + 8.0f, by + 2.2f, bx + bw - 8.0f, by + 2.2f, ribbonCol, 1.15f);
-        skia.drawVectorCircle(bx + 5.0f, by + 5.0f, 1.15f, rivetCol, 0, 0f);
-        skia.drawVectorCircle(bx + bw - 5.0f, by + 5.0f, 1.15f, rivetCol, 0, 0f);
-        skia.drawVectorCircle(bx + 5.0f, by + bh - 5.0f, 1.15f, rivetCol, 0, 0f);
-        skia.drawVectorCircle(bx + bw - 5.0f, by + bh - 5.0f, 1.15f, rivetCol, 0, 0f);
+        // 1. Outer frame & abyss Dark Diamond Blue body
+        skia.drawVectorCard(bx, by, bw, bh, 5.0f, bodyBotCol, outerRim, 1.35f, drawShadow);
+        skia.drawVectorVerticalFade(bx + 1.5f, by + headerH, Math.max(0f, bw - 3.0f), Math.max(0f, bh - headerH - 1.5f),
+                bodyTopCol, bodyBotCol, 14);
+        // Header tinted Dark Diamond Blue band
+        skia.drawVectorVerticalFade(bx + 1.5f, by + 1.5f, Math.max(0f, bw - 3.0f), Math.max(0f, headerH - 1.5f),
+                hdrTopCol, hdrBotCol, 8);
+        // Inner bevel hairline
+        skia.drawVectorRoundRectOutline(bx + 2.5f, by + 2.5f, Math.max(0f, bw - 5.0f), Math.max(0f, bh - 5.0f),
+                3.5f, innerBevel, 0.75f);
 
-        float curX = bx + BALLOON_PAD_X;
-        float curY = by + BALLOON_PAD_Y;
-        float maxClipBot = by + bh - BALLOON_PAD_Y + 2.0f;
+        // 2. Header separator + short bright left accent highlight strip
+        skia.drawVectorRect(bx + 2.0f, by + headerH, bw - 4.0f, 1.0f, solidDiv);
+        skia.drawVectorRect(bx + 4.0f, by + headerH - 0.5f, Math.min(54.0f, bw * 0.20f), 1.8f, accentCol);
+
+        // 3. Header top-left 45-degree rotated performance diamond (pure 255 R / Y / G)
+        float dCx = bx + 12.0f;
+        float dCy = by + 11.5f;
+        skia.drawVectorDiamond(dCx, dCy, 4.4f, perfDiamondCol, JZUiAnimator.scaleAlpha(JZVideoPalette.PALETTE_00000F, a), 0.7f);
+
+        // 4. Header bold title
+        float tX = bx + 22.0f;
+        float tY = by + 7.5f;
+        for (String tl : titleLines) {
+            skia.drawText(tl, tX, tY, textTitle, true, drawShadow);
+            tY += 11.2f;
+        }
+
+        // 5. Header top-right chamfered pill badge + diagonal "////" hatch marks
+        float badgeX = bx + bw - badgeW - 8.0f;
+        float badgeY = by + 6.5f;
+        skia.drawVectorCard(badgeX, badgeY, badgeW, badgeH, 3.0f, badgeBg, badgeBorder, 1.0f, false);
+        float badgeTxtW = skia.measureTextWidth(badgeText, true);
+        skia.drawText(badgeText, badgeX + (badgeW - badgeTxtW) * 0.5f, badgeY + 3.2f, textTitle, true, false);
+
+        float hatchStartX = badgeX - 24.0f;
+        float hatchBaseY = badgeY + badgeH - 2.0f;
+        for (int hIdx = 0; hIdx < 4; hIdx++) {
+            float hx = hatchStartX + hIdx * 4.8f;
+            skia.drawVectorLine(hx, hatchBaseY, hx + 4.0f, badgeY + 2.0f, accentCol, 1.35f);
+        }
+
+        // 6. Side vertical accent bar (with small square caps) + VARIABLE triangular pointer arrow!
+        float barX = pointLeft ? (bx + 2.0f) : (bx + bw - 3.6f);
+        float barTop = by + headerH + 6.0f;
+        float barBot = by + bh - 8.0f;
+        if (barBot > barTop + 6.0f) {
+            skia.drawVectorRect(barX, barTop, 1.8f, barBot - barTop, accentCol);
+            skia.drawVectorRect(barX - 0.9f, barTop - 1.5f, 3.6f, 3.2f, accentCol);
+            skia.drawVectorRect(barX - 0.9f, barBot - 1.5f, 3.6f, 3.2f, accentCol);
+        }
+        float arrowEdgeX = pointLeft ? (bx + 0.8f) : (bx + bw - 0.8f);
+        skia.drawVectorPointerArrow(arrowEdgeX, arrowY, 6.5f, 5.5f, pointLeft, bodyTopCol, outerRim, 1.25f);
+
+        // 7. Body content (paragraphs, diamond bullets, diagrams, grayscale tables)
+        float curX = bx + BALLOON_PAD_X + (pointLeft ? 3.5f : 0.0f);
+        float curY = by + headerH + 8.0f;
+        float footerTop = by + bh - footerH - 6.0f;
+        float maxBodyBot = footerTop - usageH - 14.0f;
 
         for (int bIdx = 0; bIdx < layout.blocks().size(); bIdx++) {
-            if (bIdx > 0) curY += 5.0f;
-            if (curY >= maxClipBot) break;
+            if (bIdx > 0) curY += 4.5f;
+            if (curY >= maxBodyBot) break;
             MeasuredBlock mb = layout.blocks().get(bIdx);
 
             if (mb instanceof MeasuredText mt) {
                 for (String line : mt.lines()) {
-                    if (curY + LINE_H > maxClipBot) break;
+                    if (curY + LINE_H > maxBodyBot + 2.0f) break;
                     skia.drawText(line, curX, curY, textPrimary, false, drawShadow);
                     curY += LINE_H;
                 }
             } else if (mb instanceof MeasuredBullet mbul) {
-                skia.drawVectorRoundRect(curX + 1.5f, curY + 3.0f, 3.5f, 3.5f, 1.0f, bulletDot);
+                skia.drawVectorDiamond(curX + 3.0f, curY + 4.8f, 2.5f, accentCol, 0, 0f);
                 for (String line : mbul.lines()) {
-                    if (curY + LINE_H > maxClipBot) break;
+                    if (curY + LINE_H > maxBodyBot + 2.0f) break;
                     skia.drawText(line, curX + 10.5f, curY, textPrimary, false, drawShadow);
                     curY += LINE_H;
                 }
             } else if (mb instanceof MeasuredDiagram(List<String> lines, float boxWidth, float height)) {
-                float boxH = Math.min(height, Math.max(12.0f, maxClipBot - curY));
-                skia.drawVectorCard(curX, curY, boxWidth, boxH, 4.0f,
-                        diagBg, diagBorder, 0.9f, false);
+                float boxW = Math.min(contentW, boxWidth);
+                float boxH = Math.min(height, Math.max(12.0f, maxBodyBot - curY));
+                skia.drawVectorCard(curX, curY, boxW, boxH, 3.0f, diagBg, diagBorder, 0.9f, false);
                 float dy = curY + 4.0f;
                 for (String dl : lines) {
                     if (dy + 9.5f > curY + boxH - 2.0f) break;
-                    String fit = skia.truncateToWidth(dl, boxWidth - 10.0f, false);
+                    String fit = skia.truncateToWidth(dl, boxW - 10.0f, false);
                     skia.drawText(fit, curX + 5.0f, dy, textDim, false, false);
                     dy += 10.2f;
                 }
                 curY += boxH;
             } else if (mb instanceof MeasuredTable mtbl) {
-                renderSkiaTable(skia, mtbl, curX, curY, maxClipBot, a);
+                renderSkiaTable(skia, mtbl, curX, curY, maxBodyBot, a);
                 curY += mtbl.height();
             }
+        }
+
+        // 8. Dashed horizontal separator line (Acacia bark PALETTE_504B40)
+        float dashY = Math.min(footerTop - usageH - 9.0f, curY + 4.0f);
+        float dashEnd = bx + bw - 10.0f;
+        for (float dx = curX; dx < dashEnd; dx += 11.0f) {
+            float dw = Math.min(6.0f, dashEnd - dx);
+            if (dw > 0.5f) {
+                skia.drawVectorRect(dx, dashY, dw, 1.0f, dashDiv);
+            }
+        }
+
+        // 9. "› Kullanım:" row
+        float usageY = dashY + 5.5f;
+        skia.drawVectorLine(curX + 1.0f, usageY + 2.0f, curX + 4.5f, usageY + 5.0f, accentCol, 1.5f);
+        skia.drawVectorLine(curX + 4.5f, usageY + 5.0f, curX + 1.0f, usageY + 8.0f, accentCol, 1.5f);
+        skia.drawText("Kullanım:", curX + 8.5f, usageY, accentCol, true, false);
+        float uy = usageY;
+        for (String ul : usageLines) {
+            if (uy + LINE_H > footerTop - 2.0f) break;
+            skia.drawText(ul, curX + usageLabelW, uy, textDim, false, false);
+            uy += LINE_H;
+        }
+
+        // 10. Bottom chamfered callout bar with left vertical accent strip & "+" corner glyph
+        float fX = curX - 1.0f;
+        float fW = Math.max(40.0f, bw - (BALLOON_PAD_X * 2.0f) + 2.0f);
+        skia.drawVectorCard(fX, footerTop, fW, footerH, 3.0f, footerBg, footerBorder, 0.95f, false);
+        skia.drawVectorRect(fX + 2.0f, footerTop + 2.0f, 2.2f, footerH - 4.0f, accentCol);
+        // Tiny lightning diamond marker + impact text
+        skia.drawVectorDiamond(fX + 11.0f, footerTop + footerH * 0.5f, 3.2f, perfDiamondCol, 0, 0f);
+        String fitFooter = skia.truncateToWidth(footerText, fW - 36.0f, false);
+        skia.drawText(fitFooter, fX + 19.0f, footerTop + 6.8f, textPrimary, false, false);
+        // Subtle "+" glyph in bottom-right corner
+        float px = fX + fW - 9.0f;
+        float py = footerTop + footerH * 0.5f;
+        skia.drawVectorLine(px - 2.8f, py, px + 2.8f, py, textMuted, 0.9f);
+        skia.drawVectorLine(px, py - 2.8f, px, py + 2.8f, textMuted, 0.9f);
+    }
+
+    private static String deriveShortTitle(String rawText) {
+        if (rawText == null || rawText.isBlank()) return "Ayar Bilgisi";
+        String first = rawText.replace("\r\n", "\n").split("\n", 2)[0].trim();
+        if (first.startsWith("• ") || first.startsWith("- ")) first = first.substring(2).trim();
+        int dot = first.indexOf('.');
+        if (dot > 3 && dot < 42) first = first.substring(0, dot).trim();
+        return first.length() > 42 ? first.substring(0, 39) + "..." : first;
+    }
+
+    public enum PerfTier {
+        LIGHT(PERF_COLOR_LIGHT, "HAFİF"),
+        MEDIUM(PERF_COLOR_MEDIUM, "DENGELİ"),
+        HEAVY(PERF_COLOR_HEAVY, "AĞIR");
+
+        public final int rgb;
+        public final String badge;
+
+        PerfTier(int rgb, String badge) {
+            this.rgb = rgb;
+            this.badge = badge;
         }
     }
 
@@ -830,17 +1121,29 @@ public final class JZRichTooltipRenderer {
         private Object activeKey = null;
         private String activeContent = null;
         private String renderedContent = null;
+        private String activeTitle = "";
+        private String renderedTitle = "";
         private long hoverStartNanos = 0L;
         private long lastTickNanos = 0L;
         private float linearFade = 0.0f;
         private int lastAnchorX = -1;
         private int lastAnchorY = -1;
+        private int widgetX = -1;
+        private int widgetY = -1;
+        private int widgetW = 0;
+        private int widgetH = 0;
 
         public void update(Object key, String content) {
             update(key, content, lastAnchorX, lastAnchorY);
         }
 
         public void update(Object key, String content, int mouseX, int mouseY) {
+            updateWithWidget(key, "", content, mouseX, mouseY, -1, -1, 0, 0);
+        }
+
+        public void updateWithWidget(Object key, String title, String content,
+                                     int mouseX, int mouseY,
+                                     int wx, int wy, int ww, int wh) {
             if (key == null || content == null || content.isBlank()) {
                 clear();
                 return;
@@ -849,21 +1152,32 @@ public final class JZRichTooltipRenderer {
             if (!key.equals(this.activeKey)) {
                 this.activeKey = key;
                 this.activeContent = content;
+                this.activeTitle = (title == null) ? "" : title;
                 this.hoverStartNanos = now;
             } else {
                 this.activeContent = content;
+                if (title != null && !title.isEmpty()) {
+                    this.activeTitle = title;
+                }
             }
             if (mouseX >= 0 && mouseY >= 0) {
                 this.lastAnchorX = mouseX;
                 this.lastAnchorY = mouseY;
+            }
+            if (ww > 0 && wh > 0) {
+                this.widgetX = wx;
+                this.widgetY = wy;
+                this.widgetW = ww;
+                this.widgetH = wh;
             }
         }
 
         public void clear() {
             this.activeKey = null;
             this.activeContent = null;
+            this.activeTitle = "";
             this.hoverStartNanos = 0L;
-            // Preserve renderedContent & anchor while linearFade smoothly eases back to 0 over 0.3s
+            // Preserve renderedContent, renderedTitle & widget anchor while linearFade eases back to 0 over 0.3s
         }
 
         public void tickAnimation(long nowNanos) {
@@ -872,14 +1186,36 @@ public final class JZRichTooltipRenderer {
             boolean wantVisible = isReadyToShowAt(nowNanos);
             if (wantVisible) {
                 renderedContent = activeContent;
+                renderedTitle = activeTitle;
                 linearFade = JZUiAnimator.stepTowards(linearFade, 1.0f, dtSec, FADE_SEC);
             } else {
                 linearFade = JZUiAnimator.stepTowards(linearFade, 0.0f, dtSec, FADE_SEC);
                 if (linearFade <= 0.001f) {
                     linearFade = 0.0f;
                     renderedContent = null;
+                    renderedTitle = "";
                 }
             }
+        }
+
+        public String getRenderedTitle() {
+            return renderedTitle;
+        }
+
+        public int getWidgetX() {
+            return widgetX;
+        }
+
+        public int getWidgetY() {
+            return widgetY;
+        }
+
+        public int getWidgetW() {
+            return widgetW;
+        }
+
+        public int getWidgetH() {
+            return widgetH;
         }
 
         public boolean isReadyToShow() {

@@ -103,12 +103,20 @@ minecraft {
                     // -XX:+AlwaysPreTouch intentionally omitted due to JDK 25 Generational Shenandoah os::pretouch_memory fault)
                     '-Xms2G',
                     '-Xmx6G',
+                    '-XX:MaxDirectMemorySize=4G',
 
                     // Generational Shenandoah GC: Concurrent pause-less young/old generational collections
                     '-XX:+UseShenandoahGC',
                     '-XX:ShenandoahGCMode=generational',
                     '-XX:ShenandoahGCHeuristics=adaptive',
+                    '-XX:ShenandoahRegionSize=16m',
                     '-XX:+ExplicitGCInvokesConcurrent',
+
+                    // Native Off-Heap (tbbmalloc) & Vulkan VMA dynamic budgets (-Djz.mem.*)
+                    '-Djz.mem.tbbSoftLimitMb=4096',
+                    '-Djz.mem.tbbHugeThresholdKb=64',
+                    '-Djz.mem.vmaBudgetMb=8192',
+                    '-Djz.mem.vramPreTouch=false',
 
                     // Right-sized Metaspace & Class Data (prevents 6 GB virtual commit bloat on 32 GB hosts)
                     '-XX:CompressedClassSpaceSize=512M',
@@ -1053,6 +1061,16 @@ tasks.register('runVulkanVramCleanerTestSuite', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'net.chiretallyn.jing_zero.internal.memory.VulkanVramCleanerVerificationTest'
     jvmArgs = ['-Xmx1G', '-XX:+UseShenandoahGC', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.register('runHeapBalanceTestSuite', JavaExec) {
+    group = 'verification'
+    description = 'Verifies On-Heap DOD/SoA (SoAStore, PrimitiveSlabPool), Off-Heap TbbSlabArena/FrameRing zero-leak, zero Arena.ofAuto(), and dual-heap -Djz.mem.* flags.'
+    dependsOn 'compileTestJava'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.internal.memory.HeapBalanceVerificationTest'
+    jvmArgs = ['-Xmx1G', '-XX:+UseShenandoahGC', '-XX:ShenandoahGCMode=generational', '-XX:ShenandoahRegionSize=16m', '-Djz.mem.tbbSoftLimitMb=1024', '-Djz.mem.tbbHugeThresholdKb=64', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }
 
 tasks.register('runBepuPhysicsTestSuite', JavaExec) {

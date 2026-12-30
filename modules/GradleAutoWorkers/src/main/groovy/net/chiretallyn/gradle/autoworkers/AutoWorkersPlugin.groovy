@@ -68,12 +68,13 @@ class AutoWorkersPlugin implements Plugin<Project> {
         }
         println "[GradleAutoWorkers] =========================================="
 
-        // Reserve headroom so Windows Explorer, DWM, Audio, and IDE stay responsive during heavy compiles
-        def safeWorkerCount = (workerCount >= 10) ? Math.min(8, workerCount - 4) : ((workerCount >= 6) ? (workerCount - 2) : Math.max(1, workerCount - 1))
+        // Reserve generous headroom so Windows Explorer, DWM, Audio, and IDE stay responsive during heavy compiles
+        def safeWorkerCount = (workerCount >= 10) ? Math.min(6, workerCount - 6) : ((workerCount >= 6) ? Math.max(2, workerCount - 3) : Math.max(1, workerCount - 1))
         System.setProperty('org.gradle.workers.max', String.valueOf(safeWorkerCount))
         println "[GradleAutoWorkers] Set org.gradle.workers.max=${safeWorkerCount} at runtime (reserved OS/Explorer/Audio headroom from ${workerCount} physical cores)"
 
-        // Keep process at Normal priority (NEVER High priority — High priority starves Windows DWM/Audio and freezes the desktop!)
+        // Drop Gradle daemon & forked compiler workers to BelowNormal priority on Windows so Explorer/DWM never starve
+        setLowPriority()
         // Apply hybrid-aware task distribution
         if (isHybrid && pCores > 0 && eCores > 0) {
             applyHybridTaskDistribution(project, pCores, eCores)
@@ -86,6 +87,23 @@ class AutoWorkersPlugin implements Plugin<Project> {
      * to High priority class, preventing Windows from deprioritizing background processes.
      * Works on Windows, Linux, and macOS.
      */
+    private void setLowPriority() {
+        try {
+            def os = System.getProperty('os.name').toLowerCase()
+            def pid = ProcessHandle.current().pid()
+            if (os.contains('windows')) {
+                def proc = ['powershell.exe', '-NoLogo', '-NonInteractive', '-Command',
+                            "try { (Get-Process -Id ${pid} -ErrorAction Stop).PriorityClass = 'BelowNormal' } catch {}"
+                ].execute()
+                proc.waitFor()
+                proc.err.text
+            } else if (os.contains('linux') || os.contains('mac')) {
+                ['renice', '-n', '10', '-p', String.valueOf(pid)].execute().waitFor()
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
     private void setHighPriority() {
         try {
             def os = System.getProperty('os.name').toLowerCase()

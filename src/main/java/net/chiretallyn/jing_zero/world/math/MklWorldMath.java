@@ -102,7 +102,7 @@ public final class MklWorldMath {
 
     // Cache of trilinear basis matrices B[cellVol x 8] keyed by (cellW << 16) | cellH
     private static final ConcurrentHashMap<Integer, MemorySegment> TRILINEAR_BASIS_CACHE = new ConcurrentHashMap<>();
-    private static final Arena GLOBAL_BASIS_ARENA = TbbArena.ofAuto();
+    private static final Arena GLOBAL_BASIS_ARENA = Arena.global();
 
     // Thread-local reusable 64-byte aligned native scratchpad (avoids per-call arena overhead)
     private static final int SCRATCH_DOUBLES = 4096;
@@ -767,7 +767,7 @@ public final class MklWorldMath {
     }
 
     private static final class WorldScratch {
-        final Arena arena = TbbArena.ofAuto();
+        final Arena arena = net.chiretallyn.jing_zero.memory.JZMemoryEngine.createManagedThreadScratchArena();
         final MemorySegment d0 = arena.allocate((long) SCRATCH_DOUBLES * Double.BYTES, 64);
         final MemorySegment d1 = arena.allocate((long) SCRATCH_DOUBLES * Double.BYTES, 64);
         final MemorySegment d2 = arena.allocate((long) SCRATCH_DOUBLES * Double.BYTES, 64);

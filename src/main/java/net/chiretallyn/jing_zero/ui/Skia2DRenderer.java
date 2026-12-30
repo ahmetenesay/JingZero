@@ -795,6 +795,69 @@ public final class Skia2DRenderer implements AutoCloseable {
         canvas.restore();
     }
 
+    /**
+     * Draws a crisp 45-degree rotated square (diamond) using canvas rotation (zero native SkPath/SkVertices alloc).
+     */
+    public void drawVectorDiamond(float cx, float cy, float halfDiag, int fillArgb, int borderArgb, float borderWidth) {
+        if (halfDiag <= 0.25f) return;
+        SkiaCanvas canvas = prepareScaledCanvas();
+        if (canvas == null) return;
+        float s = getActiveGuiScale();
+        float sideHalf = halfDiag * 0.70710677f;
+        canvas.save();
+        canvas.scale(s, s);
+        canvas.translate(cx, cy);
+        canvas.rotate(45.0f);
+        if ((fillArgb >>> 24) > 0) {
+            setPaintColor(vectorFillPaint, fillArgb);
+            canvas.drawRect(-sideHalf, -sideHalf, sideHalf, sideHalf, vectorFillPaint);
+        }
+        if (borderWidth > 0f && (borderArgb >>> 24) > 0) {
+            setPaintColor(vectorStrokePaint, borderArgb);
+            SkiaFastCanvas.paintSetStrokeWidth(vectorStrokePaint.address(), borderWidth);
+            canvas.drawRect(-sideHalf, -sideHalf, sideHalf, sideHalf, vectorStrokePaint);
+        }
+        canvas.restore();
+    }
+
+    /**
+     * Draws a crisp horizontal left- or right-pointing triangular pointer notch merged onto a card edge
+     * (zero native SkPath/SkVertices allocations, 100% ABI-safe).
+     */
+    public void drawVectorPointerArrow(float edgeX, float tipY, float arrowW, float halfH,
+                                       boolean pointLeft, int fillArgb, int borderArgb, float borderWidth) {
+        if (arrowW <= 0.5f || halfH <= 0.5f) return;
+        SkiaCanvas canvas = prepareScaledCanvas();
+        if (canvas == null) return;
+        float s = getActiveGuiScale();
+        float tipX = pointLeft ? (edgeX - arrowW) : (edgeX + arrowW);
+        canvas.save();
+        canvas.scale(s, s);
+        if ((fillArgb >>> 24) > 0) {
+            setPaintColor(vectorFillPaint, fillArgb);
+            int strips = Math.max(6, Math.round(halfH * 2.0f * s));
+            float stepY = (halfH * 2.0f) / (float) strips;
+            for (int i = 0; i < strips; i++) {
+                float sy = (tipY - halfH) + (i + 0.5f) * stepY;
+                float t = 1.0f - Math.min(1.0f, Math.abs(sy - tipY) / halfH);
+                float span = arrowW * t;
+                float x0 = pointLeft ? (edgeX - span) : edgeX;
+                float x1 = pointLeft ? (edgeX + 1.0f) : (edgeX + span);
+                float left = Math.min(x0, x1);
+                float right = Math.max(x0, x1);
+                canvas.drawRect(left, sy - stepY * 0.6f, right, sy + stepY * 0.6f, vectorFillPaint);
+            }
+        }
+        if (borderWidth > 0f && (borderArgb >>> 24) > 0) {
+            setPaintColor(vectorStrokePaint, borderArgb);
+            SkiaFastCanvas.paintSetStrokeWidth(vectorStrokePaint.address(), borderWidth);
+            SkiaFastCanvas.paintSetStrokeCap(vectorStrokePaint.address(), 1 /* kRound_Cap */);
+            canvas.drawLine(edgeX, tipY - halfH, tipX, tipY, vectorStrokePaint);
+            canvas.drawLine(tipX, tipY, edgeX, tipY + halfH, vectorStrokePaint);
+        }
+        canvas.restore();
+    }
+
     public int drawFormattedText(String text, float x, float y, int defaultColor, boolean dropShadow) {
         return drawFormattedTextInternal(text, x, y, defaultColor, dropShadow, fontRegular);
     }
@@ -855,6 +918,41 @@ public final class Skia2DRenderer implements AutoCloseable {
         String rebuilt = sequenceToFormattedString(sequence, defaultColor);
         if (rebuilt.isEmpty()) return 0;
         return drawFormattedText(rebuilt, x, y, defaultColor, dropShadow);
+    }
+
+    public int measureFormattedSequenceWidth(FormattedCharSequence sequence) {
+        if (sequence == null) return 0;
+        String rebuilt = sequenceToFormattedString(sequence, 0xFFFFFFFF);
+        if (rebuilt.isEmpty()) return 0;
+        if (rebuilt.indexOf('\u00A7') < 0 && rebuilt.indexOf('§') < 0) {
+            return Math.round(measureTextWidth(rebuilt, false));
+        }
+        float total = 0.0f;
+        boolean bold = false;
+        StringBuilder span = new StringBuilder();
+        int len = rebuilt.length();
+        for (int i = 0; i < len; i++) {
+            char c = rebuilt.charAt(i);
+            if ((c == '\u00A7' || c == '§') && i + 1 < len) {
+                if (!span.isEmpty()) {
+                    total += measureTextWidth(span.toString(), bold);
+                    span.setLength(0);
+                }
+                char code = Character.toLowerCase(rebuilt.charAt(i + 1));
+                i++;
+                if (getColorIndex(code) >= 0 || code == 'r') {
+                    bold = false;
+                } else if (code == 'l') {
+                    bold = true;
+                }
+            } else {
+                span.append(c);
+            }
+        }
+        if (!span.isEmpty()) {
+            total += measureTextWidth(span.toString(), bold);
+        }
+        return Math.round(total);
     }
 
     public void drawWordWrap(FormattedText text, Font mcFont, float x, float y, float lineWidth, int color) {

@@ -2409,7 +2409,9 @@ public final class ShaderSystem {
         copyImage2D(cmdAddr, imgRadiance.image().address(), imgDenoised.image().address(), width, height, arena);
         transitionImageSingleMip(cmd, imgDenoised.image(), 7 /* TRANSFER_DST */, 5 /* SHADER_READ_ONLY */,
                 transferWrite, shaderRead,
-                0x1000 /* TRANSFER */, Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(), 0, 1, arena);
+                0x1000 /* TRANSFER */,
+                Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT() | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                0, 1, arena);
     }
 
     /**
@@ -2704,7 +2706,9 @@ public final class ShaderSystem {
         net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(gbufBarriers, 8, imgReactiveMask.image().address(), 0, 1, 0, shaderRwAccess, 1, 0, 1, 0, 1);
         net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(gbufBarriers, 9, imgCurrentSpecular.image().address(), 0, 1, 0, shaderRwAccess, 1, 0, 1, 0, 1);
         VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
-                0x00001000 /* TRANSFER_BIT (syncs prior Glare_And_Post vkCmdCopyImage read) */ | 0x00200800 /* RT | COMPUTE */,
+                0x00001000 /* TRANSFER_BIT (syncs prior Glare_And_Post vkCmdCopyImage read) */
+                        | 0x00200800 /* RT | COMPUTE */
+                        | Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(),
                 0x00200800 /* RT | COMPUTE */,
                 0, 0, 0L, 0, 0L, 10, gbufBarriers.address());
         batchSched.recordBarrierBatch(10);
@@ -2799,7 +2803,10 @@ public final class ShaderSystem {
             if (denoisedMipLevels > 1) {
                 transitionImageSingleMip(cmd, imgDenoised.image(), 0 /* UNDEFINED */, 1 /* GENERAL */,
                         0, Vulkan.VK_ACCESS_SHADER_READ_BIT(),
-                        0x00000001 /* TOP_OF_PIPE */, Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                        Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT()
+                                | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT()
+                                | 0x00001000 /* TRANSFER */,
+                        Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
                         1, denoisedMipLevels - 1, arena);
             }
 
@@ -2901,7 +2908,11 @@ public final class ShaderSystem {
             MemorySegment copyPreBars = batchSched.borrowImageBarrierArray(2);
             net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(copyPreBars, 0, imgRadiance.image().address(), 1, 6 /* TRANSFER_SRC */, shaderWAccess, transferRAccess, 1, 0, 1, 0, 1);
             net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(copyPreBars, 1, imgDenoised.image().address(), 0, 7 /* TRANSFER_DST */, 0, transferWAccess, 1, 0, 1, 0, 1);
-            VulkanFastCmd.cmdPipelineBarrier(cmdAddr, Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR(), 0x1000 /* TRANSFER */, 0, 0, 0L, 0, 0L, 2, copyPreBars.address());
+            VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
+                    Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR()
+                            | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT()
+                            | Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(),
+                    0x1000 /* TRANSFER */, 0, 0, 0L, 0, 0L, 2, copyPreBars.address());
             batchSched.recordBarrierBatch(2);
             copyImage2D(cmdAddr, imgRadiance.image().address(), imgDenoised.image().address(), width, height, arena);
             transitionImageSingleMip(cmd, imgDenoised.image(), 7, 1 /* GENERAL */, transferWAccess, transferRAccess,
@@ -2956,7 +2967,9 @@ public final class ShaderSystem {
                         net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(upPreBars, 1, imgReactiveMask.image().address(), 1, 5, shaderWAccess, shaderRAccess, 1, 0, 1, 0, 1);
                         net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(upPreBars, 2, imgXessOutput.image().address(), 0, 1, 0, shaderRwAccess, 1, 0, 1, 0, 1);
                         VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
-                                Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR() | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
+                                Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR()
+                                        | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT()
+                                        | Vulkan.VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT(),
                                 Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
                                 0, 0, 0L, 0, 0L, 3, upPreBars.address());
                         batchSched.recordBarrierBatch(3);

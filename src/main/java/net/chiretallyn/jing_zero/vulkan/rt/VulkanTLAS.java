@@ -789,7 +789,8 @@ public final class VulkanTLAS {
                 Vulkan.VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR() | Vulkan.VK_ACCESS_SHADER_READ_BIT());
         VulkanFastCmd.cmdPipelineBarrier(cmd.address(),
                 0x02000000 /* VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR */,
-                Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR(),
+                Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR()
+                        | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
                 0, 1, barrier.address(), 0, 0L, 0, 0L);
 
         // Keep active handle & deviceAddress synchronized with the current frame slot

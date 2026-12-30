@@ -18,9 +18,9 @@ class Vulkan_7 extends Vulkan$shared {
         // Should not be called directly
     }
 
-    static final Arena LIBRARY_ARENA = Arena.ofAuto();
+    static final Arena LIBRARY_ARENA = Arena.global();
 
-    static final SymbolLookup SYMBOL_LOOKUP = SymbolLookup.loaderLookup()
+    static final SymbolLookup SYMBOL_LOOKUP = VulkanLoader.getVulkanSymbolLookup()
             .or(Linker.nativeLinker().defaultLookup());
 
     private static final int _VCRT_COMPILER_PREPROCESSOR = (int)1L;
