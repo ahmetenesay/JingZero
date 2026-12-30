@@ -996,6 +996,29 @@ public final class VulkanPbrMaterialManager {
                 || k.contains("copper_bulb_lit");
     }
 
+    private static boolean isBiomeTintedFoliageKey(String key) {
+        if (key == null || key.isEmpty()) return false;
+        // Fixed-color leaves & non-tinted dry/nether/cave plants MUST NOT receive biome vertex tinting
+        if (key.contains("cherry_leaves") || key.contains("azalea_leaves") || key.contains("pale_oak_leaves")
+                || key.contains("dry_grass") || key.contains("cave_vine")
+                || key.contains("twisting_vine") || key.contains("weeping_vine")
+                || key.contains("seagrass")) {
+            return false;
+        }
+        return key.contains("leaves")
+                || key.equals("short_grass")
+                || key.equals("grass")
+                || key.startsWith("tall_grass")
+                || key.equals("fern")
+                || key.startsWith("large_fern")
+                || key.equals("bush")
+                || key.equals("sugar_cane")
+                || key.equals("lily_pad")
+                || key.equals("vine")
+                || key.contains("pumpkin_stem")
+                || key.contains("melon_stem");
+    }
+
     public ResolvedBlockFace resolveBlockStateFaceMaterial(
             net.minecraft.world.level.block.state.BlockState state,
             net.minecraft.core.Direction dir) {
@@ -1075,9 +1098,8 @@ public final class VulkanPbrMaterialManager {
         if (state.getLightEmission() > 0 || isEmissiveBlockName(key)) {
             flags |= PBR_FLAG_EMISSIVE;
         }
-        if (isLeaves || (state.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK) && effectiveDir != net.minecraft.core.Direction.DOWN)
-                || (!state.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK)
-                && (key.contains("grass") || key.contains("fern") || key.contains("vine") || key.contains("lily_pad")))) {
+        if (isBiomeTintedFoliageKey(key)
+                || (state.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK) && effectiveDir != net.minecraft.core.Direction.DOWN)) {
             flags |= PBR_FLAG_FOLIAGE_TINT;
         }
 
@@ -1263,10 +1285,20 @@ public final class VulkanPbrMaterialManager {
         if (sharedPhysicsSlice > 0) {
             flags |= PBR_FLAG_SHARED_PHYSICS;
         }
-        if (canonicalKey.contains("leaves") || canonicalKey.contains("grass")) {
+        if (isBiomeTintedFoliageKey(canonicalKey)) {
             flags |= PBR_FLAG_FOLIAGE_TINT;
         }
-        if (canonicalKey.contains("leaves") || canonicalKey.contains("mushroom") || canonicalKey.contains("cactus")) {
+        if (canonicalKey.contains("leaves") || canonicalKey.contains("mushroom") || canonicalKey.contains("cactus")
+                || canonicalKey.contains("sapling") || canonicalKey.contains("fern") || canonicalKey.contains("grass")
+                || canonicalKey.contains("vine") || canonicalKey.contains("azalea") || canonicalKey.contains("bush")
+                || canonicalKey.contains("roots") || canonicalKey.contains("blossom") || canonicalKey.contains("tulip")
+                || canonicalKey.contains("daisy") || canonicalKey.contains("poppy") || canonicalKey.contains("dandelion")
+                || canonicalKey.contains("orchid") || canonicalKey.contains("allium") || canonicalKey.contains("bluet")
+                || canonicalKey.contains("cornflower") || canonicalKey.contains("lily") || canonicalKey.contains("lilac")
+                || canonicalKey.contains("peony") || canonicalKey.contains("petals") || canonicalKey.contains("dripleaf")
+                || canonicalKey.contains("moss") || canonicalKey.contains("bamboo") || canonicalKey.contains("sugar_cane")
+                || canonicalKey.contains("fungus") || canonicalKey.contains("sprouts") || canonicalKey.contains("lichen")
+                || canonicalKey.contains("stem") || canonicalKey.contains("stage")) {
             flags |= PBR_FLAG_ALPHA_CUTOUT;
         }
         if (canonicalKey.contains("glass") || canonicalKey.contains("water") || canonicalKey.contains("ice")) {

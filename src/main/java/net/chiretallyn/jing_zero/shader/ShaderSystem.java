@@ -1182,7 +1182,7 @@ public final class ShaderSystem {
 
         try {
             this.hwRtSupported = rayTracingEnabled;
-            this.integratedGpuHost = (physInfo != null && physInfo.deviceType() == 1 /* VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU */);
+            this.integratedGpuHost = (physInfo != null && physInfo.type() == 1 /* VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU */);
             LOGGER.info("[ShaderSystem] Initializing Vulkan 1.4 KTX2 Skybox, HWRT & Non-RT Compute PT Pipeline (HWRT={}, iGPU={})...",
                     rayTracingEnabled, integratedGpuHost);
 

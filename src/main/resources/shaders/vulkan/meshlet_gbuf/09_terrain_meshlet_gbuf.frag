@@ -182,9 +182,14 @@ void main() {
         float maxC = max(inColor.r, max(inColor.g, inColor.b));
         float minC = min(inColor.r, min(inColor.g, inColor.b));
         if (((pbrFlags & 16u) != 0u && (maxC - minC) > 0.02) || (maxC - minC) > 0.06) {
-            // Apply Minecraft biome/foliage/dyed vertex tint chroma + gentle AO
+            // Apply Minecraft biome/foliage/dyed vertex tint chroma + gentle AO,
+            // preserving saturated non-gray details (e.g. yellow lemons on gray jungle_leaves)
             vec3 chroma = jzSrgbToLinear(clamp(inColor.rgb / max(maxC, 0.01), vec3(0.0), vec3(1.0)));
-            albedo *= chroma * mix(0.86, 1.0, sqrt(clamp(maxC, 0.0, 1.0)));
+            float texMax = max(albedo.r, max(albedo.g, albedo.b));
+            float texMin = min(albedo.r, min(albedo.g, albedo.b));
+            float texSat = (texMax > 1e-4) ? ((texMax - texMin) / texMax) : 0.0;
+            float tintMask = ((pbrFlags & 16u) != 0u) ? (1.0 - smoothstep(0.14, 0.36, texSat)) : 1.0;
+            albedo *= mix(vec3(1.0), chroma, tintMask) * mix(0.86, 1.0, sqrt(clamp(maxC, 0.0, 1.0)));
         } else {
             // Neutral grayscale MC directional/AO shading: keep gentle AO only, let PBR/RT handle lighting!
             albedo *= mix(0.86, 1.0, sqrt(clamp(maxC, 0.0, 1.0)));
