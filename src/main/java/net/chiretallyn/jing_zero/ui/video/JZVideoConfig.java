@@ -425,9 +425,10 @@ public final class JZVideoConfig {
     }
 
     public synchronized void applyToEngine() {
-        // Real device routing: CPU Fallback (rayTracingDevice == 2) or Rasterization (shaderCategory == 2) cleanly disables HWRT.
-        boolean rtActiveByChoice = (shaderCategory != 2) && (rayTracingDevice != 2);
+        // Real device routing: CPU-Weighted (rayTracingDevice == 2) or Fast Rasterization (shaderCategory == 2) cleanly disables HWRT.
+        boolean rtActiveByChoice = (shaderCategory == 0) && (rayTracingDevice != 2);
         VulkanContext.getInstance().setUserRayTracingEnabled(rtActiveByChoice);
+        net.chiretallyn.jing_zero.world.spatial.EmbreePrepassCoordinator.getInstance().setDeviceMode(rayTracingDevice);
 
         float profileExposure = switch (shaderType) {
             case 0 -> exposure * 0.90f; // Basic
@@ -444,7 +445,7 @@ public final class JZVideoConfig {
         float baseFog = (cloudType == 2) ? 0.0005f : ((shaderType == 3) ? 0.0014f : 0.0010f);
         float fogDensity = Math.max(0.0001f, baseFog * fogMultiplier);
 
-        boolean effectiveGi = giEnabled && rtActiveByChoice;
+        boolean effectiveGi = giEnabled && (shaderCategory != 2);
         boolean gpuDenoiser = true; // Live gameplay always uses zero-copy GPU SVGF 2.0; denoiserDevice==1 enables Intel OIDN Photo Mode
         var oidn = net.chiretallyn.jing_zero.shader.OidnPhotoDenoiser.getInstance();
         oidn.configure(oidnDeviceType, oidnQualityMode, oidnCleanAux, oidnMaxMemoryMb);
@@ -497,7 +498,8 @@ public final class JZVideoConfig {
         ss.setDlssConfig(upscalingType == 0, upscalingMode);
         ss.setXessConfig(upscalingType == 1, upscalingMode);
         ss.setStreamlinePostConfig(upscalingType == 2, deepDvcEnabled);
-        ss.setSoftwareComputePtMode(shaderCategory == 1 || rayTracingDevice == 2);
+        ss.setShaderCategory(shaderCategory);
+        ss.setSoftwareComputePtMode(shaderCategory == 1 || (shaderCategory != 2 && rayTracingDevice == 2));
         ss.applyRenderScale(rtRenderScale);
 
         // Push live Low Latency (XeLL / Reflex / VK_NV_low_latency2), Streamline extras & XeSS Vulkan tuning

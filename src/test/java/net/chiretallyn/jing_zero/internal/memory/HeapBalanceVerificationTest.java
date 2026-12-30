@@ -289,7 +289,9 @@ public final class HeapBalanceVerificationTest {
     }
 
     private static void testJvmTopologyDualHeapFlagsAndBackpressure() {
-        List<String> flags = JvmTopologyArgAdvisor.buildRecommendedJvmArgs();
+        List<String> flags = JvmTopologyArgAdvisor
+                .synthesizeProfile(JvmTopologyArgAdvisor.probeLiveHardware())
+                .argumentTokens();
         String joined = String.join(" ", flags);
         check("JvmTopologyArgAdvisor emits -XX:MaxDirectMemorySize",
                 joined.contains("-XX:MaxDirectMemorySize="), joined);
@@ -305,7 +307,7 @@ public final class HeapBalanceVerificationTest {
                 joined.contains("-Djz.mem.vramPreTouch="), joined);
 
         AtomicInteger hookCalls = new AtomicInteger(0);
-        VulkanVramCleaner.registerBackpressureEvictionHook(hookCalls::incrementAndGet);
+        VulkanVramCleaner.registerBackpressureEvictionHook("heap-balance-test", hookCalls::incrementAndGet);
         VulkanVramCleaner.triggerAdaptiveBackpressure("HeapBalanceVerificationTest");
         check("VulkanVramCleaner adaptive backpressure invokes eviction hooks",
                 hookCalls.get() >= 1, "hookCalls=" + hookCalls.get());

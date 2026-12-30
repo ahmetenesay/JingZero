@@ -117,6 +117,7 @@ public final class UniversalNativeFastBridge {
     // =========================================================================
     // 3. Zstandard 1.5 — Tier 1 Leaf + Tier 6 Bounded Chunk Critical / Tier 15 Bulk + ThreadLocal CCtx/DCtx
     // =========================================================================
+    public static final int ZSTD_ULTRA_LONG_WINDOW_LOG = 29; // --long=29 (512 MB window for solid L22 exit packs)
     private static final Cleaner ZSTD_CLEANER = Cleaner.create();
 
     public static long zstdCompressBound(long srcSize) {
@@ -268,9 +269,11 @@ public final class UniversalNativeFastBridge {
                         ctx.cctxAddr, Zstd.ZSTD_c_compressionLevel(), lvl);
                 long rW = (long) ZstdHolder.MH_CCTX_SET_PARAM.invokeExact(
                         ctx.cctxAddr, Zstd.ZSTD_c_windowLog(), clampedWLog);
+                long rLdm = (long) ZstdHolder.MH_CCTX_SET_PARAM.invokeExact(
+                        ctx.cctxAddr, Zstd.ZSTD_c_enableLongDistanceMatching(), 0);
                 long r2 = (long) ZstdHolder.MH_CCTX_SET_PARAM.invokeExact(
                         ctx.cctxAddr, Zstd.ZSTD_c_checksumFlag(), 1);
-                if (!zstdIsError(r1) && !zstdIsError(rW) && !zstdIsError(r2)) {
+                if (!zstdIsError(r1) && !zstdIsError(rW) && !zstdIsError(rLdm) && !zstdIsError(r2)) {
                     written = (long) ZstdHolder.MH_COMPRESS2_SAFEPOINT.invokeExact(
                             ctx.cctxAddr, dstSeg.address(), dstSeg.byteSize(), srcSeg.address(), (long) raw.length);
                     FfmCallBatchRegistry.getInstance().recordCall(
@@ -288,6 +291,61 @@ public final class UniversalNativeFastBridge {
             return out;
         } catch (Throwable t) {
             return null;
+        }
+    }
+
+    /**
+     * Compresses a solid world archive using Zstandard {@code --ultra --long=29}
+     * ({@code ZSTD_c_compressionLevel}, {@code ZSTD_c_windowLog = 29} [512 MB],
+     * {@code ZSTD_c_enableLongDistanceMatching = 1}, {@code ZSTD_c_checksumFlag = 1})
+     * via safepoint-enabled {@code ZSTD_compress2} so Generational Shenandoah TTSP remains bounded.
+     * Resets {@code windowLog} and LDM back to default on the thread-local {@code ZSTD_CCtx} in {@code finally}.
+     */
+    public static byte[] zstdCompressUltraLong29(byte[] raw, int level) {
+        if (raw == null || !isZstdFastAvailable()) return null;
+        int lvl = Math.max(1, Math.min(22, level));
+        long bound = zstdCompressBound(raw.length);
+        ZstdThreadContext ctx = ZstdHolder.THREAD_CTX.get();
+        if (ctx.cctxAddr == 0L || ZstdHolder.MH_CCTX_SET_PARAM == null || ZstdHolder.MH_COMPRESS2_SAFEPOINT == null) {
+            return zstdCompressVerified(raw, lvl);
+        }
+        try (Arena arena = net.chiretallyn.jing_zero.memory.TbbArena.ofConfined()) {
+            MemorySegment srcSeg = arena.allocate(Math.max(1L, raw.length));
+            if (raw.length > 0) {
+                MemorySegment.copy(raw, 0, srcSeg, ValueLayout.JAVA_BYTE, 0L, raw.length);
+            }
+            MemorySegment dstSeg = arena.allocate(Math.max(16L, bound));
+            long rLvl = (long) ZstdHolder.MH_CCTX_SET_PARAM.invokeExact(
+                    ctx.cctxAddr, Zstd.ZSTD_c_compressionLevel(), lvl);
+            long rWLog = (long) ZstdHolder.MH_CCTX_SET_PARAM.invokeExact(
+                    ctx.cctxAddr, Zstd.ZSTD_c_windowLog(), ZSTD_ULTRA_LONG_WINDOW_LOG);
+            long rLdm = (long) ZstdHolder.MH_CCTX_SET_PARAM.invokeExact(
+                    ctx.cctxAddr, Zstd.ZSTD_c_enableLongDistanceMatching(), 1);
+            long rChk = (long) ZstdHolder.MH_CCTX_SET_PARAM.invokeExact(
+                    ctx.cctxAddr, Zstd.ZSTD_c_checksumFlag(), 1);
+            if (zstdIsError(rLvl) || zstdIsError(rWLog) || zstdIsError(rLdm) || zstdIsError(rChk)) {
+                return zstdCompressVerified(raw, lvl);
+            }
+            long written = (long) ZstdHolder.MH_COMPRESS2_SAFEPOINT.invokeExact(
+                    ctx.cctxAddr, dstSeg.address(), dstSeg.byteSize(), srcSeg.address(), (long) raw.length);
+            FfmCallBatchRegistry.getInstance().recordCall(
+                    FfmCallBatchRegistry.CallKind.ZSTD_BULK_SOLID_PACK, 1, raw.length, 1);
+            if (zstdIsError(written) || written < 0L || written > Integer.MAX_VALUE) {
+                return null;
+            }
+            byte[] out = new byte[(int) written];
+            MemorySegment.copy(dstSeg, ValueLayout.JAVA_BYTE, 0L, out, 0, (int) written);
+            return out;
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            try {
+                long ignored1 = (long) ZstdHolder.MH_CCTX_SET_PARAM.invokeExact(
+                        ctx.cctxAddr, Zstd.ZSTD_c_enableLongDistanceMatching(), 0);
+                long ignored2 = (long) ZstdHolder.MH_CCTX_SET_PARAM.invokeExact(
+                        ctx.cctxAddr, Zstd.ZSTD_c_windowLog(), 0);
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -438,6 +496,10 @@ public final class UniversalNativeFastBridge {
             MemorySegment dstSeg = arena.allocate(expectedRawLen);
             long decomp;
             if (ctx.dctxAddr != 0L && ZstdHolder.MH_DECOMPRESS_DCTX_SAFEPOINT != null) {
+                if (ZstdHolder.MH_DCTX_SET_PARAM != null) {
+                    long ignoredW = (long) ZstdHolder.MH_DCTX_SET_PARAM.invokeExact(
+                            ctx.dctxAddr, Zstd.ZSTD_d_windowLogMax(), ZSTD_ULTRA_LONG_WINDOW_LOG);
+                }
                 decomp = (long) ZstdHolder.MH_DECOMPRESS_DCTX_SAFEPOINT.invokeExact(
                         ctx.dctxAddr, dstSeg.address(), (long) expectedRawLen,
                         srcSeg.address(), (long) compressed.length);
@@ -481,6 +543,10 @@ public final class UniversalNativeFastBridge {
             if (ZstdHolder.MH_CREATE_DCTX != null) {
                 try {
                     dc = (long) ZstdHolder.MH_CREATE_DCTX.invokeExact();
+                    if (dc != 0L && ZstdHolder.MH_DCTX_SET_PARAM != null) {
+                        long ignoredW = (long) ZstdHolder.MH_DCTX_SET_PARAM.invokeExact(
+                                dc, Zstd.ZSTD_d_windowLogMax(), ZSTD_ULTRA_LONG_WINDOW_LOG);
+                    }
                 } catch (Throwable ignored) {
                 }
             }
@@ -524,6 +590,7 @@ public final class UniversalNativeFastBridge {
         static final MethodHandle MH_CREATE_DCTX;
         static final MethodHandle MH_FREE_DCTX;
         static final MethodHandle MH_CCTX_SET_PARAM;
+        static final MethodHandle MH_DCTX_SET_PARAM;
         static final MethodHandle MH_COMPRESS2_CRITICAL;
         static final MethodHandle MH_COMPRESS2_SAFEPOINT;
         static final MethodHandle MH_COMPRESS_CCTX_CRITICAL;
@@ -581,6 +648,9 @@ public final class UniversalNativeFastBridge {
             MH_FREE_DCTX = FfmFastHandleBinder.bindOrNull(lk, "ZSTD_freeDCtx",
                     FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG), FfmSafetyTier.TIER_15_EXTERNAL_IO_INIT);
             MH_CCTX_SET_PARAM = FfmFastHandleBinder.bindOrNull(lk, "ZSTD_CCtx_setParameter",
+                    FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
+                    FfmSafetyTier.TIER_01_LEAF_REGISTER);
+            MH_DCTX_SET_PARAM = FfmFastHandleBinder.bindOrNull(lk, "ZSTD_DCtx_setParameter",
                     FunctionDescriptor.of(ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
                     FfmSafetyTier.TIER_01_LEAF_REGISTER);
 

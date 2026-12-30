@@ -1133,6 +1133,64 @@ public final class EmbreeWorldAccelerator {
             intersectRayFallback(bounds, count, ox, oy, oz, dx, dy, dz, tNear, tFar, out);
         }
 
+        /**
+         * 8-wide SIMD Embree 4 {@code rtcOccluded8} occlusion packet test against all AABBs in this scene.
+         */
+        public void occludedBatch8(
+                float[] ox, float[] oy, float[] oz,
+                float[] dx, float[] dy, float[] dz,
+                float[] tNear, float[] tFar,
+                boolean[] outOccluded, int rayCount) {
+            if (outOccluded == null || rayCount <= 0) return;
+            int n = Math.min(rayCount, outOccluded.length);
+            if (count == 0 || closed.get()) {
+                java.util.Arrays.fill(outOccluded, 0, n, false);
+                return;
+            }
+            WorldEngineCoordinator.recordEmbreeRays(n);
+            lock.readLock().lock();
+            try {
+                if (!closed.get() && !scene.equals(MemorySegment.NULL) && NATIVE_RAY8) {
+                    EmbreeScratch sc = SCRATCH.get();
+                    MemorySegment valid = sc.valid8;
+                    MemorySegment ray8 = sc.ray8;
+                    for (int base = 0; base < n; base += 8) {
+                        int lanes = Math.min(8, n - base);
+                        for (int l = 0; l < 8; l++) {
+                            if (l < lanes) {
+                                int idx = base + l;
+                                valid.setAtIndex(ValueLayout.JAVA_INT, l, -1);
+                                RTCRay8.org_x(ray8, l, ox[idx]);
+                                RTCRay8.org_y(ray8, l, oy[idx]);
+                                RTCRay8.org_z(ray8, l, oz[idx]);
+                                RTCRay8.tnear(ray8, l, tNear[idx]);
+                                RTCRay8.dir_x(ray8, l, dx[idx]);
+                                RTCRay8.dir_y(ray8, l, dy[idx]);
+                                RTCRay8.dir_z(ray8, l, dz[idx]);
+                                RTCRay8.time(ray8, l, 0.0F);
+                                RTCRay8.tfar(ray8, l, tFar[idx]);
+                                RTCRay8.mask(ray8, l, -1);
+                                RTCRay8.id(ray8, l, idx);
+                                RTCRay8.flags(ray8, l, 0);
+                            } else {
+                                valid.setAtIndex(ValueLayout.JAVA_INT, l, 0);
+                            }
+                        }
+                        EmbreeNative.rtcOccluded8(valid, scene, ray8, MemorySegment.NULL);
+                        for (int l = 0; l < lanes; l++) {
+                            outOccluded[base + l] = Float.isInfinite(RTCRay8.tfar(ray8, l)) && RTCRay8.tfar(ray8, l) < 0.0F;
+                        }
+                    }
+                    return;
+                }
+            } finally {
+                lock.readLock().unlock();
+            }
+            for (int i = 0; i < n; i++) {
+                outOccluded[i] = isOccludedFallback(bounds, count, ox[i], oy[i], oz[i], dx[i], dy[i], dz[i], tNear[i], tFar[i]);
+            }
+        }
+
         @Override
         public void close() {
             if (!closed.compareAndSet(false, true)) return;

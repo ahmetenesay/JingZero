@@ -644,8 +644,18 @@ public final class TerrainRenderEngine {
         }
         double invLen = 1.0 / Math.sqrt(distSq);
         double dot = (dx * fwdX + dz * fwdZ) * invLen;
-        // In-frustum bias: columns in front of camera stream in first!
-        return (dot >= -0.25) ? distSq : (distSq + 250_000.0);
+        double baseScore = (dot >= -0.25) ? distSq : (distSq + 250_000.0);
+        // When Hybrid/CPU Embree 4 pre-scan is active, defer occluded behind-wall columns and boost sun-visible ones!
+        var embreePre = net.chiretallyn.jing_zero.world.spatial.EmbreePrepassCoordinator.getInstance();
+        if (embreePre.isPrescanEnabled()) {
+            if (embreePre.isColumnPreCulled(key)) {
+                return baseScore + 180_000.0;
+            }
+            if (embreePre.isColumnSunPrioritized(key)) {
+                return baseScore * 0.75;
+            }
+        }
+        return baseScore;
     }
 
     private record CompletedMacroColumn(

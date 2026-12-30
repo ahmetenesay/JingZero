@@ -78,9 +78,12 @@ public final class ShaderSystem {
     private final ConcurrentHashMap<String, MemorySegment> loadedShaderModules = new ConcurrentHashMap<>();
     private volatile boolean initialized = false;
     private volatile boolean rtReady = false;
+    private volatile boolean computePtReady = false;
+    private volatile int cfgShaderCategory = 0; // 0=HWRT, 1=Compute Path Tracing, 2=Fast Meshlet Rasterization
     private volatile boolean rtProducedFrameThisFrame = false;
     private volatile boolean historyNeedsSeed = true;
     private boolean loggedRtDispatchOnce = false;
+    private boolean loggedComputePtDispatchOnce = false;
     private boolean loggedTlasFailOnce = false;
     private volatile boolean hasCapturedWorldCamera = false;
     private final float[] worldInvViewMat4 = identityMat4();
@@ -585,6 +588,8 @@ public final class ShaderSystem {
     private final long postStartNanoTime = System.nanoTime();
     private MemorySegment postEffectsPipelineLayout = MemorySegment.NULL;
     private MemorySegment postEffectsPipeline = MemorySegment.NULL;
+    private MemorySegment computePtPipelineLayout = MemorySegment.NULL;
+    private MemorySegment computePtPipeline = MemorySegment.NULL;
     private volatile int cfgPostPresetMode = 0;
     private volatile float cfgPostRetroStrength = 0.0f;
     private volatile float cfgPostRetroPixelSize = 3.0f;
@@ -960,18 +965,20 @@ public final class ShaderSystem {
             }
             createRtPipelineAndSbt(handleSize, handleAlign, baseAlign, arena);
 
-            // 6. Create Denoiser, Navier-Stokes Fluid & Post-Effects Compute Pipelines
+            // 6. Create Denoiser, Navier-Stokes Fluid, Post-Effects & Compute Path Tracing Pipelines
             createDenoiserPipeline(arena);
             createFluidPipeline(arena);
             createPostEffectsPipeline(arena);
+            createComputePtPipeline(arena);
 
             // 7. Update static descriptors
             updateStaticDescriptors(arena);
 
             this.pfnTraceRays = Vulkan.vkGetDeviceProcAddr(device, arena.allocateFrom("vkCmdTraceRaysKHR"));
             this.rtReady = !rtPipeline.equals(MemorySegment.NULL) && activeSBT != null && !pfnTraceRays.equals(MemorySegment.NULL);
-            LOGGER.info("[ShaderSystem] Hardware Ray Tracing Pipeline ready={} (HandleSize={}, Align={}, Base={}, shaderMode={}).",
-                    rtReady, handleSize, handleAlign, baseAlign, activeCompileMode == 1 ? "JIT" : "SPV");
+            this.computePtReady = !computePtPipeline.equals(MemorySegment.NULL) && !computePtPipelineLayout.equals(MemorySegment.NULL);
+            LOGGER.info("[ShaderSystem] Hardware Ray Tracing Pipeline ready={}, ComputePT ready={} (HandleSize={}, Align={}, Base={}, shaderMode={}).",
+                    rtReady, computePtReady, handleSize, handleAlign, baseAlign, activeCompileMode == 1 ? "JIT" : "SPV");
         } catch (Throwable t) {
             LOGGER.error("[ShaderSystem] Failed initializing Hardware RT subsystem:", t);
             this.rtReady = false;
@@ -1236,6 +1243,46 @@ public final class ShaderSystem {
         this.cfgSoftwareComputePtMode = enabled;
     }
 
+    public int getShaderCategory() {
+        return cfgShaderCategory;
+    }
+
+    public void setShaderCategory(int category) {
+        this.cfgShaderCategory = Math.max(0, Math.min(2, category));
+    }
+
+    public boolean isComputePtReady() {
+        return computePtReady;
+    }
+
+    public boolean isFastRasterizationMode() {
+        return cfgShaderCategory == 2;
+    }
+
+    /**
+     * Returns {@code true} when Software / Compute Path Tracing ({@code 01_compute_pathtrace.comp})
+     * should execute instead of HWRT {@code vkCmdTraceRaysKHR}: either {@code shaderCategory == 1}
+     * OR {@code rayTracingDevice == 2} (CPU-Weighted + Embree 4) while not in Fast Rasterization mode.
+     */
+    public boolean isComputePtActiveMode() {
+        return cfgShaderCategory != 2 && (cfgShaderCategory == 1 || cfgRayTracingDevice == 2) && computePtReady;
+    }
+
+    /**
+     * Returns {@code true} when a full-screen world HDR composite pipeline (Mode 0 HWRT OR Mode 1 Compute PT)
+     * owns primary 3D rendering, and {@code false} for Mode 2 (Fast Meshlet Rasterization) so
+     * {@code VertexBufferMixin} and {@code VulkanDrawBridge} render forward meshlet terrain, sky &amp; entities directly.
+     */
+    public boolean isWorldCompositePipelineActive() {
+        if (cfgShaderCategory == 2) {
+            return false;
+        }
+        if (isComputePtActiveMode()) {
+            return true;
+        }
+        return rtReady && net.chiretallyn.jing_zero.vulkan.VulkanContext.getInstance().isRayTracingEnabled();
+    }
+
     public int getRtRenderWidth() {
         return width;
     }
@@ -1370,7 +1417,8 @@ public final class ShaderSystem {
             VkDescriptorSetLayoutBinding.binding(b, i);
             VkDescriptorSetLayoutBinding.descriptorType(b, types[i]);
             VkDescriptorSetLayoutBinding.descriptorCount(b, 1);
-            VkDescriptorSetLayoutBinding.stageFlags(b, rtStages);
+            // Allow Compute Path Tracing (01_compute_pathtrace.comp) to share bindings 1..23 cleanly without touching TLAS binding 0
+            VkDescriptorSetLayoutBinding.stageFlags(b, i == 0 ? rtStages : (rtStages | 0x00000020 /* COMPUTE */));
             VkDescriptorSetLayoutBinding.pImmutableSamplers(b, MemorySegment.NULL);
         }
         MemorySegment layoutInfo = VkDescriptorSetLayoutCreateInfo.allocate(arena);
@@ -1879,6 +1927,65 @@ public final class ShaderSystem {
         MemorySegment pipeCache = net.chiretallyn.jing_zero.vulkan.VulkanPipelineCacheManager.getInstance().getOrCreateCache(device);
         if (Vulkan.vkCreateComputePipelines(device, pipeCache, 1, compInfo, vkAlloc, pPipe) == Vulkan.VK_SUCCESS()) {
             this.postEffectsPipeline = MemorySegment.ofAddress(pPipe.get(ValueLayout.JAVA_LONG, 0));
+        }
+    }
+
+    private void createComputePtPipeline(Arena arena) {
+        if (set0Layout == null || set0Layout.equals(MemorySegment.NULL)) {
+            return;
+        }
+        MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
+        MemorySegment pLayout = arena.allocateFrom(ValueLayout.JAVA_LONG, set0Layout.address());
+
+        MemorySegment pushRange = VkPushConstantRange.allocate(arena);
+        VkPushConstantRange.stageFlags(pushRange, 0x00000020 /* COMPUTE */);
+        VkPushConstantRange.offset(pushRange, 0);
+        VkPushConstantRange.size(pushRange, 32);
+
+        MemorySegment pipeLayoutInfo = VkPipelineLayoutCreateInfo.allocate(arena);
+        VkPipelineLayoutCreateInfo.sType(pipeLayoutInfo, Vulkan.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO());
+        VkPipelineLayoutCreateInfo.pNext(pipeLayoutInfo, MemorySegment.NULL);
+        VkPipelineLayoutCreateInfo.flags(pipeLayoutInfo, 0);
+        VkPipelineLayoutCreateInfo.setLayoutCount(pipeLayoutInfo, 1);
+        VkPipelineLayoutCreateInfo.pSetLayouts(pipeLayoutInfo, pLayout);
+        VkPipelineLayoutCreateInfo.pushConstantRangeCount(pipeLayoutInfo, 1);
+        VkPipelineLayoutCreateInfo.pPushConstantRanges(pipeLayoutInfo, pushRange);
+
+        MemorySegment pPipeLayout = arena.allocate(Vulkan.C_POINTER);
+        if (Vulkan.vkCreatePipelineLayout(device, pipeLayoutInfo, vkAlloc, pPipeLayout) != Vulkan.VK_SUCCESS()) {
+            return;
+        }
+        this.computePtPipelineLayout = MemorySegment.ofAddress(pPipeLayout.get(ValueLayout.JAVA_LONG, 0));
+
+        MemorySegment compMod = loadShaderModule(device, "/shaders/vulkan/compiled/01_compute_pathtrace.spv");
+        if (compMod == null || compMod.equals(MemorySegment.NULL)) {
+            LOGGER.warn("[ShaderSystem] Compute Path Tracing shader (01_compute_pathtrace.spv) unavailable.");
+            return;
+        }
+        MemorySegment stage = VkPipelineShaderStageCreateInfo.allocate(arena);
+        VkPipelineShaderStageCreateInfo.sType(stage, Vulkan.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO());
+        VkPipelineShaderStageCreateInfo.pNext(stage, MemorySegment.NULL);
+        VkPipelineShaderStageCreateInfo.flags(stage, 0);
+        VkPipelineShaderStageCreateInfo.stage(stage, 0x00000020);
+        VkPipelineShaderStageCreateInfo.module(stage, compMod);
+        VkPipelineShaderStageCreateInfo.pName(stage, arena.allocateFrom("main"));
+        VkPipelineShaderStageCreateInfo.pSpecializationInfo(stage, MemorySegment.NULL);
+
+        MemorySegment compInfo = VkComputePipelineCreateInfo.allocate(arena);
+        VkComputePipelineCreateInfo.sType(compInfo, Vulkan.VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO());
+        VkComputePipelineCreateInfo.pNext(compInfo, MemorySegment.NULL);
+        VkComputePipelineCreateInfo.flags(compInfo, 0);
+        VkComputePipelineCreateInfo.stage(compInfo, stage);
+        VkComputePipelineCreateInfo.layout(compInfo, computePtPipelineLayout);
+        VkComputePipelineCreateInfo.basePipelineHandle(compInfo, MemorySegment.NULL);
+        VkComputePipelineCreateInfo.basePipelineIndex(compInfo, -1);
+
+        MemorySegment pPipe = arena.allocate(Vulkan.C_POINTER);
+        MemorySegment pipeCache = net.chiretallyn.jing_zero.vulkan.VulkanPipelineCacheManager.getInstance().getOrCreateCache(device);
+        if (Vulkan.vkCreateComputePipelines(device, pipeCache, 1, compInfo, vkAlloc, pPipe) == Vulkan.VK_SUCCESS()) {
+            this.computePtPipeline = MemorySegment.ofAddress(pPipe.get(ValueLayout.JAVA_LONG, 0));
+            this.computePtReady = true;
+            LOGGER.info("[ShaderSystem] Mode 1 Vulkan Compute Path Tracing pipeline initialized (01_compute_pathtrace.spv).");
         }
     }
 
@@ -2575,7 +2682,9 @@ public final class ShaderSystem {
 
     public boolean dispatchRayTracingAndDenoiser(MemorySegment cmd, VulkanTLAS tlas, Arena arena) {
         rtProducedFrameThisFrame = false;
-        if (!rtReady || tlas == null) return false;
+        boolean useComputePt = isComputePtActiveMode() || (!rtReady && computePtReady && cfgShaderCategory != 2);
+        if (!useComputePt && (!rtReady || tlas == null)) return false;
+        if (useComputePt && !computePtReady) return false;
         float desiredScale = cfgRtRenderScale;
         if (desiredScale < 0.99f && cfgDlssEnabled && !cfgXessEnabled
                 && net.chiretallyn.jing_zero.vulkan.VulkanDlssUpscaler.getInstance().hasFailedBind()) {
@@ -2585,9 +2694,17 @@ public final class ShaderSystem {
             onResize(displayWidth, displayHeight);
         }
 
-        List<VulkanTLAS.TlasInstanceEntry> instances = tlas.getBoundInstances();
-        boolean inWorld = net.minecraft.client.Minecraft.getInstance().level != null;
-        if (instances.isEmpty() && !inWorld) return false;
+        List<VulkanTLAS.TlasInstanceEntry> instances = (tlas != null) ? tlas.getBoundInstances() : java.util.Collections.emptyList();
+        boolean inWorld = false;
+        try {
+            var mcInst = net.minecraft.client.Minecraft.getInstance();
+            inWorld = (mcInst != null && mcInst.level != null);
+        } catch (Throwable ignored) {
+        }
+        if (!useComputePt && instances.isEmpty() && !inWorld) return false;
+        if (useComputePt && !inWorld && !net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance().isHybridGbufferPopulatedThisFrame()) {
+            return false;
+        }
 
         int slot = Math.floorMod(VulkanContext.getInstance().getCurrentFrame(), FRAME_SLOTS);
         MemorySegment set0 = set0DescriptorSets[slot];
@@ -2632,57 +2749,62 @@ public final class ShaderSystem {
             prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tFluid, "ShaderSystem::FluidNavierStokes");
         }
 
-        // 2. Build TLAS directly on frame cmd (slot-isolated)
-        long tTlas = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "TLAS::BuildOnCommandBuffer");
-        gpuProf.beginPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.TLAS_BUILD);
-        boolean tlasBuilt;
-        try {
-            tlasBuilt = tlas.buildOnCommandBuffer(cmd, arena);
-        } finally {
-            gpuProf.endPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.TLAS_BUILD);
-            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tTlas, "TLAS::BuildOnCommandBuffer");
-        }
-        if (!tlasBuilt || tlas.getHandle(slot).equals(MemorySegment.NULL)) {
-            if (!loggedTlasFailOnce || (frameCounter & 63) == 0) {
-                loggedTlasFailOnce = true;
-                LOGGER.warn("[JingZero-GlitchDiag] HWRT skipped because TLAS build failed (instances={}, slot={}, inWorld={}).",
-                        instances.size(), slot, inWorld);
+        // 2. Build TLAS directly on frame cmd (slot-isolated) — skipped in Mode 1 Compute Path Tracing!
+        if (!useComputePt) {
+            long tTlas = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "TLAS::BuildOnCommandBuffer");
+            gpuProf.beginPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.TLAS_BUILD);
+            boolean tlasBuilt;
+            try {
+                tlasBuilt = tlas.buildOnCommandBuffer(cmd, arena);
+            } finally {
+                gpuProf.endPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.TLAS_BUILD);
+                prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tTlas, "TLAS::BuildOnCommandBuffer");
             }
-            return false;
-        }
-        if (!loggedRtDispatchOnce) {
-            loggedRtDispatchOnce = true;
-            LOGGER.info("[ShaderSystem] First HWRT frame dispatched cleanly ({}x{}, instances={}).", width, height, instances.size());
-        }
+            if (!tlasBuilt || tlas.getHandle(slot).equals(MemorySegment.NULL)) {
+                if (!loggedTlasFailOnce || (frameCounter & 63) == 0) {
+                    loggedTlasFailOnce = true;
+                    LOGGER.warn("[JingZero-GlitchDiag] HWRT skipped because TLAS build failed (instances={}, slot={}, inWorld={}).",
+                            instances.size(), slot, inWorld);
+                }
+                return false;
+            }
+            if (!loggedRtDispatchOnce) {
+                loggedRtDispatchOnce = true;
+                LOGGER.info("[ShaderSystem] First HWRT frame dispatched cleanly ({}x{}, instances={}).", width, height, instances.size());
+            }
 
-        // 3. Update slot-isolated Set 0 Binding 0 (topLevelAS)
-        // 3. Bind TLAS to Set 0 Binding 0 ONLY when this frame slot's TLAS VkAccelerationStructureKHR handle changed
-        long tlasHandleAddr = tlas.getHandle(slot).address();
-        this.lastFaultSlot = slot;
-        this.lastFaultInstanceCount = Math.min(instances.size(), MAX_SSBO_INSTANCES);
-        this.lastFaultTlasAddr = tlas.getDeviceAddress();
-        this.lastFaultInstances = instances;
-        if (lastBoundTlasAddr[slot] != tlasHandleAddr) {
-            MemorySegment pAs = arena.allocateFrom(ValueLayout.JAVA_LONG, tlasHandleAddr);
-            MemorySegment asWrite = VkWriteDescriptorSetAccelerationStructureKHR.allocate(arena);
-            VkWriteDescriptorSetAccelerationStructureKHR.sType(asWrite, 1000150007 /* VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR */);
-            VkWriteDescriptorSetAccelerationStructureKHR.pNext(asWrite, MemorySegment.NULL);
-            VkWriteDescriptorSetAccelerationStructureKHR.accelerationStructureCount(asWrite, 1);
-            VkWriteDescriptorSetAccelerationStructureKHR.pAccelerationStructures(asWrite, pAs);
+            // 3. Bind TLAS to Set 0 Binding 0 ONLY when this frame slot's TLAS VkAccelerationStructureKHR handle changed
+            long tlasHandleAddr = tlas.getHandle(slot).address();
+            this.lastFaultSlot = slot;
+            this.lastFaultInstanceCount = Math.min(instances.size(), MAX_SSBO_INSTANCES);
+            this.lastFaultTlasAddr = tlas.getDeviceAddress();
+            this.lastFaultInstances = instances;
+            if (lastBoundTlasAddr[slot] != tlasHandleAddr) {
+                MemorySegment pAs = arena.allocateFrom(ValueLayout.JAVA_LONG, tlasHandleAddr);
+                MemorySegment asWrite = VkWriteDescriptorSetAccelerationStructureKHR.allocate(arena);
+                VkWriteDescriptorSetAccelerationStructureKHR.sType(asWrite, 1000150007 /* VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR */);
+                VkWriteDescriptorSetAccelerationStructureKHR.pNext(asWrite, MemorySegment.NULL);
+                VkWriteDescriptorSetAccelerationStructureKHR.accelerationStructureCount(asWrite, 1);
+                VkWriteDescriptorSetAccelerationStructureKHR.pAccelerationStructures(asWrite, pAs);
 
-            MemorySegment write = VkWriteDescriptorSet.allocate(arena);
-            VkWriteDescriptorSet.sType(write, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
-            VkWriteDescriptorSet.pNext(write, asWrite);
-            VkWriteDescriptorSet.dstSet(write, set0);
-            VkWriteDescriptorSet.dstBinding(write, 0);
-            VkWriteDescriptorSet.dstArrayElement(write, 0);
-            VkWriteDescriptorSet.descriptorCount(write, 1);
-            VkWriteDescriptorSet.descriptorType(write, 1000150000 /* VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR */);
-            VkWriteDescriptorSet.pImageInfo(write, MemorySegment.NULL);
-            VkWriteDescriptorSet.pBufferInfo(write, MemorySegment.NULL);
-            VkWriteDescriptorSet.pTexelBufferView(write, MemorySegment.NULL);
-            VulkanFastCmd.updateDescriptorSets(device.address(), 1, write.address(), 0, 0L);
-            lastBoundTlasAddr[slot] = tlasHandleAddr;
+                MemorySegment write = VkWriteDescriptorSet.allocate(arena);
+                VkWriteDescriptorSet.sType(write, Vulkan.VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET());
+                VkWriteDescriptorSet.pNext(write, asWrite);
+                VkWriteDescriptorSet.dstSet(write, set0);
+                VkWriteDescriptorSet.dstBinding(write, 0);
+                VkWriteDescriptorSet.dstArrayElement(write, 0);
+                VkWriteDescriptorSet.descriptorCount(write, 1);
+                VkWriteDescriptorSet.descriptorType(write, 1000150000 /* VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR */);
+                VkWriteDescriptorSet.pImageInfo(write, MemorySegment.NULL);
+                VkWriteDescriptorSet.pBufferInfo(write, MemorySegment.NULL);
+                VkWriteDescriptorSet.pTexelBufferView(write, MemorySegment.NULL);
+                VulkanFastCmd.updateDescriptorSets(device.address(), 1, write.address(), 0, 0L);
+                lastBoundTlasAddr[slot] = tlasHandleAddr;
+            }
+        } else if (!loggedComputePtDispatchOnce) {
+            loggedComputePtDispatchOnce = true;
+            LOGGER.info("[ShaderSystem] First Compute Path Tracing frame dispatched cleanly ({}x{}, deviceMode={}).",
+                    width, height, cfgRayTracingDevice);
         }
 
         // 4. BATCHED Barrier: transition all 10 G-Buffer + HWRT Z-Buffer + ReSTIR + Reactive/Specular + Denoised images in ONE FFM call!
@@ -2713,12 +2835,7 @@ public final class ShaderSystem {
                 0, 0, 0L, 0, 0L, 10, gbufBarriers.address());
         batchSched.recordBarrierBatch(10);
 
-        // 5. Bind RT Pipeline + Sets [0, 1] + PushConstants via critical fast-path
-        VulkanFastCmd.cmdBindPipeline(cmdAddr, 1000165000 /* VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR */, rtPipeline.address());
-        MemorySegment set1 = VulkanPbrMaterialManager.getInstance().getSet1DescriptorSet();
-        MemorySegment pSets = arena.allocateFrom(ValueLayout.JAVA_LONG, set0.address(), set1.address());
-        VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 1000165000, rtPipelineLayout.address(), 0, 2, pSets.address(), 0, 0L);
-
+        // 5 & 6. Dispatch either Mode 1 Compute Path Tracing (01_compute_pathtrace.spv) OR Mode 0 HWRT (vkCmdTraceRaysKHR)
         MemorySegment pc = arena.allocate(32);
         pc.set(ValueLayout.JAVA_INT, 0, cfgMaxBounces);        // maxBounces
         pc.set(ValueLayout.JAVA_INT, 4, cfgSamplesPerPixel);   // samplesPerPixel
@@ -2731,35 +2848,58 @@ public final class ShaderSystem {
         pc.set(ValueLayout.JAVA_INT, 20, cfgEnableShadows ? 1 : 0); // enableShadows
         pc.set(ValueLayout.JAVA_FLOAT, 24, 0.6f);              // roughnessThreshold
         pc.set(ValueLayout.JAVA_FLOAT, 28, cfgExposure);       // exposure
-        VulkanFastCmd.cmdPushConstants(cmdAddr, rtPipelineLayout.address(), 0x00000100 | 0x00000200 | 0x00000400 | 0x00000800, 0, 32, pc.address());
 
-        // 6. Trace Primary Rays (C2 constant-folded MutableCallSite via VulkanFastCmd.bindDeviceProcs)
-        long tTrace = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "ShaderSystem::cmdTraceRaysKHR");
-        gpuProf.beginPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.HWRT_TRACE);
-        try {
-            VulkanFastCmd.cmdTraceRaysKHR(
-                    cmdAddr,
-                    activeSBT.getRaygenRegion().address(),
-                    activeSBT.getMissRegion().address(),
-                    activeSBT.getHitRegion().address(),
-                    activeSBT.getCallableRegion().address(),
-                    width,
-                    height,
-                    1
-            );
-        } finally {
-            gpuProf.endPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.HWRT_TRACE);
-            prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tTrace, "ShaderSystem::cmdTraceRaysKHR");
+        if (useComputePt) {
+            VulkanFastCmd.cmdBindPipeline(cmdAddr, 1 /* VK_PIPELINE_BIND_POINT_COMPUTE */, computePtPipeline.address());
+            MemorySegment pSet0 = arena.allocateFrom(ValueLayout.JAVA_LONG, set0.address());
+            VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 1, computePtPipelineLayout.address(), 0, 1, pSet0.address(), 0, 0L);
+            VulkanFastCmd.cmdPushConstants(cmdAddr, computePtPipelineLayout.address(), 0x00000020 /* COMPUTE */, 0, 32, pc.address());
+
+            long tTrace = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "ShaderSystem::ComputePathTrace");
+            gpuProf.beginPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.HWRT_TRACE);
+            try {
+                VulkanFastCmd.cmdDispatch(cmdAddr, (width + 15) / 16, (height + 15) / 16, 1);
+            } finally {
+                gpuProf.endPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.HWRT_TRACE);
+                prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tTrace, "ShaderSystem::ComputePathTrace");
+            }
+        } else {
+            VulkanFastCmd.cmdBindPipeline(cmdAddr, 1000165000 /* VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR */, rtPipeline.address());
+            MemorySegment set1 = VulkanPbrMaterialManager.getInstance().getSet1DescriptorSet();
+            MemorySegment pSets = arena.allocateFrom(ValueLayout.JAVA_LONG, set0.address(), set1.address());
+            VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 1000165000, rtPipelineLayout.address(), 0, 2, pSets.address(), 0, 0L);
+            VulkanFastCmd.cmdPushConstants(cmdAddr, rtPipelineLayout.address(), 0x00000100 | 0x00000200 | 0x00000400 | 0x00000800, 0, 32, pc.address());
+
+            long tTrace = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "ShaderSystem::cmdTraceRaysKHR");
+            gpuProf.beginPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.HWRT_TRACE);
+            try {
+                VulkanFastCmd.cmdTraceRaysKHR(
+                        cmdAddr,
+                        activeSBT.getRaygenRegion().address(),
+                        activeSBT.getMissRegion().address(),
+                        activeSBT.getHitRegion().address(),
+                        activeSBT.getCallableRegion().address(),
+                        width,
+                        height,
+                        1
+                );
+            } finally {
+                gpuProf.endPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.HWRT_TRACE);
+                prof.end(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, tTrace, "ShaderSystem::cmdTraceRaysKHR");
+            }
         }
 
-        // 7. Barrier RT -> Compute Denoiser / Transfer
+        // 7. Barrier RT / Compute PT -> Compute Denoiser / Transfer
+        int traceProducerStage = useComputePt
+                ? Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT()
+                : Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR();
         MemorySegment memBarrier = VkMemoryBarrier.allocate(arena);
         VkMemoryBarrier.sType(memBarrier, Vulkan.VK_STRUCTURE_TYPE_MEMORY_BARRIER());
         VkMemoryBarrier.pNext(memBarrier, MemorySegment.NULL);
         VkMemoryBarrier.srcAccessMask(memBarrier, shaderWAccess);
         VkMemoryBarrier.dstAccessMask(memBarrier, shaderRAccess);
         VulkanFastCmd.cmdPipelineBarrier(cmdAddr,
-                Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR(),
+                traceProducerStage,
                 Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(),
                 0, 1, memBarrier.address(), 0, 0L, 0, 0L);
 
@@ -2923,10 +3063,10 @@ public final class ShaderSystem {
             dispatchPostEffects(cmd, cmdAddr, width, height, arena);
         }
 
-        // Transition HWRT R32_SFLOAT depth buffer to SHADER_READ_ONLY_OPTIMAL for Hi-Z pyramid, Upscalers & fragment composite Z-buffer write
+        // Transition HWRT / ComputePT R32_SFLOAT depth buffer to SHADER_READ_ONLY_OPTIMAL for Hi-Z pyramid, Upscalers & fragment composite Z-buffer write
         transitionImage(cmd, imgHwrtDepth.image(), 1 /* GENERAL */, 5 /* SHADER_READ_ONLY */,
                 shaderWAccess, shaderRAccess,
-                0x00200000 /* RAY_TRACING_SHADER_BIT_KHR */,
+                traceProducerStage,
                 0x00000080 /* FRAGMENT */ | 0x00000800 /* COMPUTE */, 1, arena);
         long tHiz = prof.begin(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_MESHLET, "HiZ::Downsample");
         gpuProf.beginPass(cmd, slot, net.chiretallyn.jing_zero.vulkan.VulkanGpuProfiler.GpuPass.HIZ_DOWNSAMPLE);
@@ -3278,6 +3418,13 @@ public final class ShaderSystem {
         }
         if (cfgAdaptiveDistanceRasterShading) {
             perfFlags |= (1 << 20);
+        }
+        var embreePre = net.chiretallyn.jing_zero.world.spatial.EmbreePrepassCoordinator.getInstance();
+        if (embreePre.isPrescanEnabled()) {
+            perfFlags |= (1 << 21);
+        }
+        if (embreePre.isInteriorSunShadowHint()) {
+            perfFlags |= (1 << 22);
         }
         float nightVisionStrength = 0.0f;
         try {
@@ -3681,6 +3828,15 @@ public final class ShaderSystem {
                 Vulkan.vkDestroyPipelineLayout(device, postEffectsPipelineLayout, vkAlloc);
                 postEffectsPipelineLayout = MemorySegment.NULL;
             }
+            if (!computePtPipeline.equals(MemorySegment.NULL)) {
+                Vulkan.vkDestroyPipeline(device, computePtPipeline, vkAlloc);
+                computePtPipeline = MemorySegment.NULL;
+            }
+            if (!computePtPipelineLayout.equals(MemorySegment.NULL)) {
+                Vulkan.vkDestroyPipelineLayout(device, computePtPipelineLayout, vkAlloc);
+                computePtPipelineLayout = MemorySegment.NULL;
+            }
+            this.computePtReady = false;
             for (MemorySegment mod : loadedShaderModules.values()) {
                 if (mod != null && !mod.equals(MemorySegment.NULL)) {
                     Vulkan.vkDestroyShaderModule(device, mod, MemorySegment.NULL);
@@ -3695,9 +3851,11 @@ public final class ShaderSystem {
             createDenoiserPipeline(arena);
             createFluidPipeline(arena);
             createPostEffectsPipeline(arena);
+            createComputePtPipeline(arena);
             this.activeCompileMode = compileMode;
             this.activeMacroSignature = currentMacroSig;
             this.rtReady = !rtPipeline.equals(MemorySegment.NULL) && activeSBT != null && !pfnTraceRays.equals(MemorySegment.NULL);
+            this.computePtReady = !computePtPipeline.equals(MemorySegment.NULL) && !computePtPipelineLayout.equals(MemorySegment.NULL);
             LOGGER.info("[ShaderSystem] Live-reloaded RT, Denoiser & DIBSS pipelines (mode={}, rtReady={}).",
                     compileMode == 1 ? "JIT" : "SPV", rtReady);
         } catch (Throwable t) {
@@ -3873,6 +4031,15 @@ public final class ShaderSystem {
             Vulkan.vkDestroyPipelineLayout(device, postEffectsPipelineLayout, vkAlloc);
             postEffectsPipelineLayout = MemorySegment.NULL;
         }
+        if (!computePtPipeline.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroyPipeline(device, computePtPipeline, vkAlloc);
+            computePtPipeline = MemorySegment.NULL;
+        }
+        if (!computePtPipelineLayout.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroyPipelineLayout(device, computePtPipelineLayout, vkAlloc);
+            computePtPipelineLayout = MemorySegment.NULL;
+        }
+        computePtReady = false;
         if (!descriptorPool.equals(MemorySegment.NULL)) { Vulkan.vkDestroyDescriptorPool(device, descriptorPool, vkAlloc); descriptorPool = MemorySegment.NULL; }
         java.util.Arrays.fill(set0DescriptorSets, MemorySegment.NULL);
         java.util.Arrays.fill(denoiserDescriptorSets, MemorySegment.NULL);

@@ -78,7 +78,18 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
     public static final String SQLITE_FILE_NAME = "chunks.sqlite";
     public static final String FINAL_PACK_FILE_NAME = "chunks.jzpack";
     private static final int PACK_MAGIC = 0x4A5A504B; // "JZPK"
-    private static final int PACK_VERSION = 1;
+    public static final long FORENSIC_HEAD_MAGIC = 0x4A5A434800000000L; // "JZCH" << 32
+    public static final long FORENSIC_TAIL_MAGIC = 0x4A5A435400000000L; // "JZCT" << 32
+    private static final int PACK_VERSION_LEGACY = 1;
+    private static final int PACK_VERSION = 2; // v2: Option A Solid L22 --ultra --long=29 + Forensic XOR Head/Tail markers
+
+    public static long computeForensicHead(long chunkKey) {
+        return FORENSIC_HEAD_MAGIC ^ chunkKey;
+    }
+
+    public static long computeForensicTail(long chunkKey, int crc32) {
+        return FORENSIC_TAIL_MAGIC ^ chunkKey ^ (crc32 & 0xFFFFFFFFL);
+    }
 
     static {
         try {
@@ -415,7 +426,18 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
             MemorySegment srcSeg = arena.allocate(Math.max(1L, compressed.length));
             MemorySegment.copy(MemorySegment.ofArray(compressed), 0L, srcSeg, 0L, compressed.length);
             MemorySegment dstSeg = arena.allocate(expectedRawLen);
-            long decomp = Zstd.ZSTD_decompress(dstSeg, expectedRawLen, srcSeg, compressed.length);
+            MemorySegment dctx = Zstd.ZSTD_createDCtx();
+            long decomp;
+            if (dctx != null && !dctx.equals(MemorySegment.NULL)) {
+                try {
+                    Zstd.ZSTD_DCtx_setParameter(dctx, Zstd.ZSTD_d_windowLogMax(), UniversalNativeFastBridge.ZSTD_ULTRA_LONG_WINDOW_LOG);
+                    decomp = Zstd.ZSTD_decompressDCtx(dctx, dstSeg, expectedRawLen, srcSeg, compressed.length);
+                } finally {
+                    Zstd.ZSTD_freeDCtx(dctx);
+                }
+            } else {
+                decomp = Zstd.ZSTD_decompress(dstSeg, expectedRawLen, srcSeg, compressed.length);
+            }
             if (Zstd.ZSTD_isError(decomp) != 0 || decomp != expectedRawLen) {
                 throw new ZstdDecompressionException(
                         "Panama ZSTD_decompress failed: result=" + decomp + " expected=" + expectedRawLen);
@@ -426,6 +448,24 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
         }
     }
 
+    /**
+     * Compresses the final solid world bundle using Zstd {@code --ultra --long=29} (512 MB window + LDM)
+     * when {@code level >= 19} (e.g. Level 22 Save &amp; Quit archiving), or standard verified Zstd for lower levels.
+     */
+    public static byte[] zstdCompressFinalSolid(byte[] raw, @ZstdCompressionLevel int level) {
+        int lvl = clampZstdLevel(level);
+        if (!ZstdLoader.isAvailable()) {
+            throw new ZstdCompressionException("Zstd native library is not available for final solid compression");
+        }
+        if (lvl >= 19) {
+            byte[] ultraOut = UniversalNativeFastBridge.zstdCompressUltraLong29(raw, lvl);
+            if (ultraOut != null) {
+                return ultraOut;
+            }
+        }
+        return zstdCompress(raw, lvl);
+    }
+
     private static void verifyFinalPackHeaderAndFrame(Path packFile, int expectedRawLen, int expectedCompLen)
             throws IOException {
         byte[] headerAndPrefix = Files.readAllBytes(packFile);
@@ -433,7 +473,9 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
             throw new ChunkStorageException("Final pack verification failed (file truncated)");
         }
         try (DataInputStream din = new DataInputStream(new ByteArrayInputStream(headerAndPrefix))) {
-            if (din.readInt() != PACK_MAGIC || din.readInt() != PACK_VERSION) {
+            int magic = din.readInt();
+            int ver = din.readInt();
+            if (magic != PACK_MAGIC || (ver != PACK_VERSION && ver != PACK_VERSION_LEGACY)) {
                 throw new ChunkStorageException("Final pack verification failed (bad magic/version)");
             }
             din.readInt(); // lvl
@@ -802,15 +844,18 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
                         dos.writeInt(PACK_VERSION);
                         dos.writeInt(chunkCount);
                         for (RawChunkRecord rec : records) {
+                            // Option A Forensic XOR Framing: unique key/CRC-bound 64-bit Head & Tail markers
+                            dos.writeLong(computeForensicHead(rec.key));
                             dos.writeLong(rec.key);
                             dos.writeInt(rec.rawBytes.length);
                             dos.writeInt(rec.crc32);
                             dos.write(rec.rawBytes);
+                            dos.writeLong(computeForensicTail(rec.key, rec.crc32));
                         }
                     }
                     byte[] solidBundle = baos.toByteArray();
                     int solidBundleCrc = computeCrc32(solidBundle);
-                    byte[] solidCompressed = zstdCompress(solidBundle, lvl);
+                    byte[] solidCompressed = zstdCompressFinalSolid(solidBundle, lvl);
 
                     Path tmpPack = folder.resolve(FINAL_PACK_FILE_NAME + ".tmp");
                     try {
@@ -880,7 +925,7 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
                 try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(fileBytes))) {
                     int magic = in.readInt();
                     int ver = in.readInt();
-                    if (magic != PACK_MAGIC || ver != PACK_VERSION) {
+                    if (magic != PACK_MAGIC || (ver != PACK_VERSION && ver != PACK_VERSION_LEGACY)) {
                         throw new ChunkCorruptionException("Invalid JZPK header in " + packPath);
                     }
                     packLevel = clampZstdLevel(in.readInt());
@@ -901,16 +946,22 @@ public final class SqliteWalChunkStorage implements AutoCloseable {
                 try (DataInputStream bin = new DataInputStream(new ByteArrayInputStream(solidBundle))) {
                     int innerMagic = bin.readInt();
                     int innerVer = bin.readInt();
-                    if (innerMagic != PACK_MAGIC || innerVer != PACK_VERSION) {
+                    if (innerMagic != PACK_MAGIC || (innerVer != PACK_VERSION && innerVer != PACK_VERSION_LEGACY)) {
                         throw new ChunkCorruptionException("Invalid inner JZPK bundle header");
                     }
+                    boolean hasForensicFraming = (innerVer == PACK_VERSION);
                     int count = bin.readInt();
                     for (int i = 0; i < count; i++) {
+                        long headMarker = hasForensicFraming ? bin.readLong() : 0L;
                         long key = bin.readLong();
                         int rawLen = bin.readInt();
                         int expectedCrc = bin.readInt();
                         byte[] rawChunk = bin.readNBytes(rawLen);
-                        if (rawChunk.length != rawLen || computeCrc32(rawChunk) != expectedCrc) {
+                        long tailMarker = hasForensicFraming ? bin.readLong() : 0L;
+                        boolean markersValid = !hasForensicFraming
+                                || (headMarker == computeForensicHead(key)
+                                && tailMarker == computeForensicTail(key, expectedCrc));
+                        if (!markersValid || rawChunk.length != rawLen || computeCrc32(rawChunk) != expectedCrc) {
                             int cx = unpackChunkX(key);
                             int cz = unpackChunkZ(key);
                             DataRepairAiCoordinator.RecoveryOutcome rec = DataRepairAiCoordinator.getInstance()

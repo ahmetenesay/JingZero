@@ -245,6 +245,9 @@ public final class ZstdBitstreamCarver {
                 if (Zstd.ZSTD_isError(initRes) != 0) {
                     return new CarveResult(false, false, CodecKind.ZSTD, offset, 0, null, "ZSTD_initDStream error");
                 }
+                // Allow salvaging --long=29 (512 MB window) solid .jzpack frames cleanly
+                Zstd.ZSTD_DCtx_setParameter(dstream, Zstd.ZSTD_d_windowLogMax(),
+                        net.chiretallyn.jing_zero.ffm.UniversalNativeFastBridge.ZSTD_ULTRA_LONG_WINDOW_LOG);
 
                 MemorySegment outChunkSeg = arena.allocate(STREAM_OUT_CHUNK);
                 MemorySegment inBuf = ZSTD_inBuffer_s.allocate(arena);
@@ -430,7 +433,10 @@ public final class ZstdBitstreamCarver {
                 // Header corrupted: linear rescan for chunk record signatures
                 return rescanBundleForChunkRecords(bundle);
             }
-            for (int i = 0; i < count && din.available() >= 16; i++) {
+            boolean hasForensicFraming = (innerVer == 2);
+            int minRecBytes = hasForensicFraming ? 24 : 16;
+            for (int i = 0; i < count && din.available() >= minRecBytes; i++) {
+                long headMarker = hasForensicFraming ? din.readLong() : 0L;
                 long key = din.readLong();
                 int rawLen = din.readInt();
                 int expectedCrc = din.readInt();
@@ -445,18 +451,66 @@ public final class ZstdBitstreamCarver {
                     break;
                 }
                 byte[] payload = din.readNBytes(rawLen);
+                long tailMarker = (hasForensicFraming && din.available() >= 8) ? din.readLong() : 0L;
                 CRC32 crc = new CRC32();
                 crc.update(payload);
-                boolean ok = ((int) crc.getValue()) == expectedCrc;
-                out.add(new SalvagedPackRecord(key, payload, expectedCrc, ok));
+                boolean crcOk = ((int) crc.getValue()) == expectedCrc;
+                boolean markerOk = !hasForensicFraming
+                        || (headMarker == net.chiretallyn.jing_zero.world.storage.SqliteWalChunkStorage.computeForensicHead(key)
+                        && tailMarker == net.chiretallyn.jing_zero.world.storage.SqliteWalChunkStorage.computeForensicTail(key, expectedCrc));
+                out.add(new SalvagedPackRecord(key, payload, expectedCrc, crcOk && markerOk));
             }
         } catch (IOException ignored) {
         }
         return out;
     }
 
+    private static long readBigEndianLong(byte[] b, int off) {
+        return (((long) b[off] & 0xFFL) << 56)
+                | (((long) b[off + 1] & 0xFFL) << 48)
+                | (((long) b[off + 2] & 0xFFL) << 40)
+                | (((long) b[off + 3] & 0xFFL) << 32)
+                | (((long) b[off + 4] & 0xFFL) << 24)
+                | (((long) b[off + 5] & 0xFFL) << 16)
+                | (((long) b[off + 6] & 0xFFL) << 8)
+                | ((long) b[off + 7] & 0xFFL);
+    }
+
     private static List<SalvagedPackRecord> rescanBundleForChunkRecords(byte[] bundle) {
         List<SalvagedPackRecord> found = new ArrayList<>();
+        // Pass 1: Option A Forensic XOR Head/Tail deterministic signature scan (zero false positives)
+        for (int off = 0; off + 32 <= bundle.length; off++) {
+            long head = readBigEndianLong(bundle, off);
+            long key = readBigEndianLong(bundle, off + 8);
+            if ((head ^ key) == net.chiretallyn.jing_zero.world.storage.SqliteWalChunkStorage.FORENSIC_HEAD_MAGIC) {
+                int rawLen = ((bundle[off + 16] & 0xFF) << 24)
+                        | ((bundle[off + 17] & 0xFF) << 16)
+                        | ((bundle[off + 18] & 0xFF) << 8)
+                        | (bundle[off + 19] & 0xFF);
+                if (rawLen >= 1 && rawLen <= 4 * 1024 * 1024 && off + 24 + rawLen + 8 <= bundle.length) {
+                    int expectedCrc = ((bundle[off + 20] & 0xFF) << 24)
+                            | ((bundle[off + 21] & 0xFF) << 16)
+                            | ((bundle[off + 22] & 0xFF) << 8)
+                            | (bundle[off + 23] & 0xFF);
+                    long tail = readBigEndianLong(bundle, off + 24 + rawLen);
+                    if (tail == net.chiretallyn.jing_zero.world.storage.SqliteWalChunkStorage.computeForensicTail(key, expectedCrc)) {
+                        byte[] payload = new byte[rawLen];
+                        System.arraycopy(bundle, off + 24, payload, 0, rawLen);
+                        CRC32 crc = new CRC32();
+                        crc.update(payload);
+                        if (((int) crc.getValue()) == expectedCrc) {
+                            found.add(new SalvagedPackRecord(key, payload, expectedCrc, true));
+                            off += 23 + rawLen + 8;
+                            continue;
+                        }
+                    }
+                }
+            }
+        }
+        if (!found.isEmpty()) {
+            return found;
+        }
+        // Pass 2: Legacy v1 headerless NBT boundary scan
         for (int off = 0; off + 20 <= bundle.length; off++) {
             int rawLen = ((bundle[off + 8] & 0xFF) << 24)
                     | ((bundle[off + 9] & 0xFF) << 16)

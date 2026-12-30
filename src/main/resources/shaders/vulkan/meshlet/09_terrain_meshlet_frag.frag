@@ -19,6 +19,9 @@ layout (std140, set = 0, binding = 3) uniform Tier3SceneUBO {
     vec4 dimFlags; // x = 1 if 5ch PBR array ready, y = hizEnabled, z = hizMaxMip, w = prevCamDeltaValid
     mat4 prevViewProj;
     vec4 prevCamDelta;
+    mat4 sunShadowViewProj;
+    vec4 sunShadowOriginRadius;
+    vec4 sunShadowParams; // x = shadowMapValid (>0.5), y = invMapSize, z = softness, w = halfDepth
 } scene;
 
 layout (set = 1, binding = 0) uniform sampler2D uBlockAtlas;
@@ -28,6 +31,8 @@ layout (set = 2, binding = 1) uniform sampler2DArray BlockNormalTextures;
 layout (set = 2, binding = 2) uniform sampler2DArray BlockAoTextures;
 layout (set = 2, binding = 3) uniform sampler2DArray BlockEdgeTextures;
 layout (set = 2, binding = 4) uniform sampler2DArray BlockRHGSBMTextures;
+
+layout (set = 3, binding = 0) uniform sampler2DShadow uSunShadowMap;
 
 layout (location = 0) out vec4 outFragColor;
 
@@ -110,8 +115,28 @@ void main() {
     float ndh = max(0.0, dot(shadingN, H));
     float vdh = max(0.0, dot(H, V));
 
-    // Self-shadowing normal horizon falloff when face points away from sun
-    float shadowTerm = smoothstep(-0.08, 0.22, dot(geomN, L)) * ndl;
+    // Self-shadowing normal horizon falloff + 4-tap Hardware PCF Sun Shadow Map (Mode 2 Fast Rasterization!)
+    float shadowMapVis = 1.0;
+    if (scene.sunShadowParams.x > 0.5) {
+        vec3 relShadowPos = (inWorldPos - scene.sunShadowOriginRadius.xyz) + geomN * 0.06;
+        vec4 sClip = scene.sunShadowViewProj * vec4(relShadowPos, 1.0);
+        if (sClip.w > 1e-5) {
+            vec3 sNdc = sClip.xyz / sClip.w;
+            vec2 sUv = sNdc.xy * 0.5 + 0.5;
+            if (all(greaterThan(sUv, vec2(0.002))) && all(lessThan(sUv, vec2(0.998))) && sNdc.z > 0.0 && sNdc.z < 1.0) {
+                float texel = max(scene.sunShadowParams.y, 1.0 / 4096.0);
+                float bias = max(0.0006, 0.0022 * (1.0 - max(0.0, dot(geomN, L))));
+                float refZ = clamp(sNdc.z - bias, 0.0, 1.0);
+                float pcf = 0.0;
+                pcf += texture(uSunShadowMap, vec3(sUv + vec2(-texel, -texel), refZ));
+                pcf += texture(uSunShadowMap, vec3(sUv + vec2(texel, -texel), refZ));
+                pcf += texture(uSunShadowMap, vec3(sUv + vec2(-texel, texel), refZ));
+                pcf += texture(uSunShadowMap, vec3(sUv + vec2(texel, texel), refZ));
+                shadowMapVis = pcf * 0.25;
+            }
+        }
+    }
+    float shadowTerm = smoothstep(-0.08, 0.22, dot(geomN, L)) * ndl * shadowMapVis;
     vec3 F0 = mix(vec3(0.04), albedo, metalness);
     vec3 F = F0 + (1.0 - F0) * jzPow5(1.0 - vdh);
     float a = roughness * roughness;

@@ -1070,7 +1070,17 @@ tasks.register('runHeapBalanceTestSuite', JavaExec) {
     executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'net.chiretallyn.jing_zero.internal.memory.HeapBalanceVerificationTest'
-    jvmArgs = ['-Xmx1G', '-XX:+UseShenandoahGC', '-XX:ShenandoahGCMode=generational', '-XX:ShenandoahRegionSize=16m', '-Djz.mem.tbbSoftLimitMb=1024', '-Djz.mem.tbbHugeThresholdKb=64', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
+    jvmArgs = ['-Xmx1G', '-XX:+UnlockExperimentalVMOptions', '-XX:+UseShenandoahGC', '-XX:ShenandoahGCMode=generational', '-XX:ShenandoahRegionSize=16m', '-Djz.mem.tbbSoftLimitMb=1024', '-Djz.mem.tbbHugeThresholdKb=64', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.register('runVideoModesEmbreeZstdTestSuite', JavaExec) {
+    group = 'verification'
+    description = 'Verifies localization updates, Intel Embree 4 pre-scan (0ms GPU bypass vs Hybrid/CPU culling), 3-mode shader SPIR-V & routing, and Zstd L22 --long=29 + Option A XOR Head/Tail.'
+    dependsOn 'compileShaders', 'compileTestJava', 'processResources'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.internal.video.VideoModesEmbreeAndZstdLong29Test'
+    jvmArgs = ['-Xmx2G', '-XX:+UseShenandoahGC', '-XX:ShenandoahGCMode=generational', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }
 
 tasks.register('runBepuPhysicsTestSuite', JavaExec) {

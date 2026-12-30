@@ -1047,7 +1047,7 @@ public final class VulkanDrawBridge {
             // never route stray vanilla block/held-item quads through 2D KTX2 slices on top of RT_COMPOSITE_TEX_ID!
             if (!guiItemPbrActive
                     && (worldRenderPhase || net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.getInstance().isWorldOrViewmodelActive())
-                    && net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isRtReady()) {
+                    && net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isWorldCompositePipelineActive()) {
                 return;
             }
             net.chiretallyn.jing_zero.vulkan.texture.VulkanPbrMaterialManager pbrMgr =
@@ -1414,7 +1414,7 @@ public final class VulkanDrawBridge {
                         }
                     }
                     if (!hasInlineMarker) {
-                        emittedDrawCalls += pipe.flushQueuedMeshlets(cmd);
+                        emittedDrawCalls += pipe.recordMeshletTerrainPass(cmd);
                         VulkanFastCmd.cmdBindVertexBuffers(cmdAddr, 0, 1, pVboBind.address(), pVboOffset.address());
                         VulkanFastCmd.cmdBindIndexBuffer(cmdAddr, indexBuffer.address(), 0L, 1 /* VK_INDEX_TYPE_UINT32 */);
                         currentPipelineAddr = 0L;
@@ -1436,7 +1436,7 @@ public final class VulkanDrawBridge {
                     byte bFlags = batchFlags[b];
                     if ((bFlags & BATCH_FLAG_FLUSH_MESHLETS) != 0) {
                         if (!rtActive && meshletActive && !flushedMeshletsInline) {
-                            emittedDrawCalls += pipe.flushQueuedMeshlets(cmd);
+                            emittedDrawCalls += pipe.recordMeshletTerrainPass(cmd);
                             VulkanFastCmd.cmdBindVertexBuffers(cmdAddr, 0, 1, pVboBind.address(), pVboOffset.address());
                             VulkanFastCmd.cmdBindIndexBuffer(cmdAddr, indexBuffer.address(), 0L, 1 /* VK_INDEX_TYPE_UINT32 */);
                             currentPipelineAddr = 0L;

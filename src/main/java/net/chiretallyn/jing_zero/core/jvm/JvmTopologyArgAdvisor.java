@@ -148,7 +148,7 @@ public final class JvmTopologyArgAdvisor {
         }
 
         // Scale VMA budget hint conservatively if live GPU VRAM was already reported by HardwareMonitor
-        long detectedVramMb = Math.round(HardwareMonitor.vramTotalGb * 1024.0f);
+        long detectedVramMb = Math.round(HardwareMonitor.gpuVramTotalGb * 1024.0f);
         if (detectedVramMb >= 2048L) {
             vmaBudgetMb = (int) Math.max(1536L, Math.round(detectedVramMb * 0.85));
         }

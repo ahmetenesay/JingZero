@@ -475,7 +475,7 @@ public abstract class VertexBufferMixin implements AutoCloseable, net.chiretally
                 } catch (Throwable ignored) {}
             }
 
-            boolean rtReady = net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isRtReady();
+            boolean rtReady = net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isWorldCompositePipelineActive();
             boolean isChunkMesh = (shader != null && shader.CHUNK_OFFSET != null);
             boolean macroTerrainOwned = isChunkMesh
                     && net.chiretallyn.jing_zero.ui.work.JZWorkStrategyConfig.getInstance().tbbParallelChunkLoading

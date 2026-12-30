@@ -218,6 +218,43 @@ public final class WorldSpatialManager implements AutoCloseable {
     }
 
     /**
+     * Runs Intel Embree 4 pre-GPU entity occlusion pre-culling strictly when {@code rayTracingDevice != 0}.
+     * Returns {@code null} immediately (0 ms CPU overhead) when Dedicated GPU ({@code 0}) is selected.
+     */
+    @Nullable
+    public EmbreePrepassCoordinator.PrescanResult runEntityPrepassIfEnabled(
+            float camX, float camY, float camZ,
+            float fwdX, float fwdY, float fwdZ,
+            float sunDirX, float sunDirY, float sunDirZ,
+            float[] occluderBounds6, int occluderCount) {
+        EmbreePrepassCoordinator coord = EmbreePrepassCoordinator.getInstance();
+        if (!coord.isPrescanEnabled()) {
+            return null;
+        }
+        EntitySnapshot snap = this.entitySnapshot;
+        if (snap == null || snap.entities.length == 0) {
+            return null;
+        }
+        int n = snap.entities.length;
+        float[] entityBoxes = new float[n * 6];
+        for (int i = 0; i < n; i++) {
+            AABB box = snap.entities[i].getBoundingBox();
+            int o = i * 6;
+            entityBoxes[o] = (float) box.minX;
+            entityBoxes[o + 1] = (float) box.minY;
+            entityBoxes[o + 2] = (float) box.minZ;
+            entityBoxes[o + 3] = (float) box.maxX;
+            entityBoxes[o + 4] = (float) box.maxY;
+            entityBoxes[o + 5] = (float) box.maxZ;
+        }
+        return coord.runCoarsePrepass(
+                camX, camY, camZ, fwdX, fwdY, fwdZ,
+                sunDirX, sunDirY, sunDirZ,
+                occluderBounds6, occluderCount,
+                entityBoxes, null, n, true);
+    }
+
+    /**
      * Finds all overlapping live entity pairs using native Embree 4 {@code rtcCollide(scene, scene)}.
      */
     public List<Entity[]> computeOverlappingEntityPairs() {

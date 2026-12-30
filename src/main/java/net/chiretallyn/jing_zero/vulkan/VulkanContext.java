@@ -2250,6 +2250,16 @@ public final class VulkanContext {
 
     private void dispatchRayTracingAndDenoiser(MemorySegment cmd, int imageIndex, Arena arena) {
         try {
+            ShaderSystem shaderSys = ShaderSystem.getInstance();
+            if (shaderSys.isFastRasterizationMode()) {
+                return; // Mode 2 (Fast Meshlet Rasterization): terrain rendered directly via recordMeshletTerrainPass
+            }
+            if (shaderSys.isComputePtActiveMode()) {
+                // Mode 1 (Software / Compute Path Tracing) or Mode 2 CPU-Weighted + Embree 4:
+                // Dispatches 01_compute_pathtrace.spv + A-SVGF Denoiser + Glare + Post + Upscaler without HWRT!
+                shaderSys.dispatchRayTracingAndDenoiser(cmd, null, arena);
+                return;
+            }
             if (!rayTracingEnabled || !userRayTracingEnabled) return;
             VulkanTLAS tlas = GpuEntityModelCompiler.getInstance().getActiveFrameTlas();
             if (tlas == null) {
@@ -2262,14 +2272,13 @@ public final class VulkanContext {
                     tlas = getOrCreateFrameTlas();
                 }
             }
-            ShaderSystem shaderSys = ShaderSystem.getInstance();
             if (tlas != null && shaderSys.isRtReady()) {
                 shaderSys.dispatchRayTracingAndDenoiser(cmd, tlas, arena);
             }
         } catch (VulkanException ve) {
             throw ve;
         } catch (Throwable t) {
-            LOGGER.warn("[VulkanContext] Ray tracing dispatch skipped: {}", t.getMessage());
+            LOGGER.warn("[VulkanContext] Ray/Path tracing dispatch skipped: {}", t.getMessage());
         }
     }
 
@@ -2685,8 +2694,14 @@ public final class VulkanContext {
                         }
                         endVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "JZ::BlasBuild", nvtxBlas);
                     }
-                        // 2.5. Hybrid Meshlet Primary G-Buffer Pass + 2048x2048 Hardware Sun Shadow Map (saturates RTX Raster + ROP + TMU!)
-                    if (meshShaderEnabled && rayTracingEnabled && userRayTracingEnabled) {
+                        // 2.5. Real 3-Mode Meshlet Pass Routing:
+                        //   Mode 0 (HWRT) & Mode 1 (Compute PT): 4-MRT Hybrid Meshlet Primary G-Buffer + Sun Shadow Map
+                        //   Mode 2 (Fast Rasterization): Hardware Sun Shadow Map (keeps meshlets queued for DrawBridge forward terrain pass!)
+                        var ssMode = ShaderSystem.getInstance();
+                        boolean runHybridGbufForRtOrPt = meshShaderEnabled && !ssMode.isFastRasterizationMode()
+                                && ((rayTracingEnabled && userRayTracingEnabled) || ssMode.isComputePtActiveMode());
+                        boolean runFastRasterShadow = meshShaderEnabled && ssMode.isFastRasterizationMode();
+                        if (runHybridGbufForRtOrPt) {
                         var gPipe = VulkanGraphicsPipeline.getInstance();
                         long nvtxGbuf = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_MESHLET, "JZ::HybridMeshletGBuf", NVTX_LBL_HYBRID_GBUF);
                         gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.MESHLET_GBUF);
@@ -2706,6 +2721,16 @@ public final class VulkanContext {
                             }
                         }
                         gPipe.clearQueuedMeshlets();
+                        } else if (runFastRasterShadow) {
+                            var gPipe = VulkanGraphicsPipeline.getInstance();
+                            if (gPipe.hasQueuedMeshlets()) {
+                                gpuProf.beginPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.MESHLET_SHADOW);
+                                try {
+                                    gPipe.recordMeshletSunShadowPass(cmd);
+                                } finally {
+                                    gpuProf.endPass(cmd, currentFrame, VulkanGpuProfiler.GpuPass.MESHLET_SHADOW);
+                                }
+                            }
                     }
                     // 3. Hardware Ray Tracing + A-SVGF Denoiser + Optical Glare + Upscaler
                         long nvtxRt = beginVkPhase(net.chiretallyn.jing_zero.profiler.ProfilerDomain.JZ_RAYTRACING, "JZ::HWRT_Trace", NVTX_LBL_HWRT);
