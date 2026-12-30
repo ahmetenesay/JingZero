@@ -114,9 +114,30 @@ public final class BlockFractureManager {
     private final Vector3[][] bepuHullCenterOffsets =
             new Vector3[JZPhysicsConfig.MAX_PROTOTYPE_COUNT][VoronoiShardPrototypePool.SIZE_TIER_COUNT];
     private final long[] cachedSlotVersions = new long[JZPhysicsConfig.MAX_PROTOTYPE_COUNT];
-    // Active shards ring buffer + O(1) BEPU handle lookup for narrow-phase callbacks
+    // Lightweight recent-air stamp cache (eliminates redundant level.getBlockState calls for empty air neighbors)
+    private static final int AIR_CACHE_MASK = 4095;
+    // Active shards ring buffer + lock-free flat array BEPU handle lookup (zero autoboxing, zero CHM contention!)
     private final ArrayDeque<ShardRigidBody> activeShards = new ArrayDeque<>(1024);
-    private final ConcurrentHashMap<Integer, ShardRigidBody> bodyMapByHandle = new ConcurrentHashMap<>(1024);
+    private final BlockPos.MutableBlockPos scratchStaticPos = new BlockPos.MutableBlockPos();
+    private final long[] recentAirKeys = new long[AIR_CACHE_MASK + 1];
+    private final long[] recentAirSteps = new long[AIR_CACHE_MASK + 1];
+    private volatile ShardRigidBody[] bodyByHandleArray = new ShardRigidBody[2048];
+
+    private void putBodyHandle(int handleValue, ShardRigidBody body) {
+        if (handleValue < 0) return;
+        ShardRigidBody[] arr = bodyByHandleArray;
+        if (handleValue >= arr.length) {
+            int newLen = Math.max(arr.length * 2, handleValue + 256);
+            arr = java.util.Arrays.copyOf(arr, newLen);
+            bodyByHandleArray = arr;
+        }
+        arr[handleValue] = body;
+    }
+
+    private ShardRigidBody getBodyByHandle(int handleValue) {
+        ShardRigidBody[] arr = bodyByHandleArray;
+        return (handleValue >= 0 && handleValue < arr.length) ? arr[handleValue] : null;
+    }
     // Ultra-lightweight ballistic fine-dust / sand / mineral grit specks (1 mm .. 4 cm, zero BEPU O(N^2) solver cost!)
     private static final int MAX_MICRO_DUST_SPECKS = 768;
     private final ArrayDeque<MicroDustSpeck> activeMicroDust = new ArrayDeque<>(MAX_MICRO_DUST_SPECKS);
@@ -279,7 +300,7 @@ public final class BlockFractureManager {
                 );
 
                 activeShards.addLast(body);
-                bodyMapByHandle.put(handle.Value, body);
+                putBodyHandle(handle.Value, body);
             }
         }
         // Emit realistic fine sand, mineral grit & airborne micro-dust specks (1 mm .. 4 cm!) alongside BEPU macro chunks!
@@ -859,7 +880,7 @@ public final class BlockFractureManager {
 
     private void removeShardFromBepu(ShardRigidBody body) {
         if (body == null) return;
-        bodyMapByHandle.remove(body.bodyHandle.Value);
+        putBodyHandle(body.bodyHandle.Value, null);
         if (simulation != null && simulation.Bodies.BodyExists(body.bodyHandle)) {
             simulation.Bodies.Remove(body.bodyHandle);
         }
@@ -881,8 +902,9 @@ public final class BlockFractureManager {
         int cx = (int) Math.floor(wx);
         int cy = (int) Math.floor(wy);
         int cz = (int) Math.floor(wz);
-        BlockPos.MutableBlockPos mPos = new BlockPos.MutableBlockPos();
+        BlockPos.MutableBlockPos mPos = scratchStaticPos;
         BlockGetter getter = level;
+        long step = simStepCounter;
 
         for (int by = cy - radiusBlocks; by <= cy + 1; by++) {
             for (int bz = cz - radiusBlocks; bz <= cz + radiusBlocks; bz++) {
@@ -891,13 +913,25 @@ public final class BlockFractureManager {
                     long key = mPos.asLong();
                     WorldBlockStatic existing = worldStaticsByBlock.get(key);
                     if (existing != null) {
-                        worldStaticsByBlock.put(key, new WorldBlockStatic(key, existing.handles(), existing.customShapes(), simStepCounter));
+                        existing.lastSeenStep = step;
+                        continue;
+                    }
+                    int airSlot = (int) ((key ^ (key >>> 32)) * 0x9E3779B9L) & AIR_CACHE_MASK;
+                    if (recentAirKeys[airSlot] == key && (step - recentAirSteps[airSlot]) < 24L) {
                         continue;
                     }
                     BlockState st = level.getBlockState(mPos);
-                    if (st.isAir() || !st.blocksMotion()) continue;
+                    if (st.isAir() || !st.blocksMotion()) {
+                        recentAirKeys[airSlot] = key;
+                        recentAirSteps[airSlot] = step;
+                        continue;
+                    }
                     VoxelShape shape = st.getCollisionShape(getter, mPos);
-                    if (shape.isEmpty()) continue;
+                    if (shape.isEmpty()) {
+                        recentAirKeys[airSlot] = key;
+                        recentAirSteps[airSlot] = step;
+                        continue;
+                    }
 
                     List<AABB> boxes = shape.toAabbs();
                     List<StaticHandle> createdHandles = new ArrayList<>(boxes.size());
@@ -931,7 +965,7 @@ public final class BlockFractureManager {
                         staticBlockPosByHandle.put(sh.Value, key);
                     }
                     if (!createdHandles.isEmpty()) {
-                        worldStaticsByBlock.put(key, new WorldBlockStatic(key, createdHandles, createdCustomShapes, simStepCounter));
+                        worldStaticsByBlock.put(key, new WorldBlockStatic(key, createdHandles, createdCustomShapes, step));
                     }
                 }
             }
@@ -1021,7 +1055,7 @@ public final class BlockFractureManager {
         var it = worldStaticsByBlock.entrySet().iterator();
         while (it.hasNext()) {
             WorldBlockStatic ws = it.next().getValue();
-            if (simStepCounter - ws.lastSeenStep() > 90) {
+            if (simStepCounter - ws.lastSeenStep > 90) {
                 for (StaticHandle sh : ws.handles()) {
                     staticBlockPosByHandle.remove(sh.Value);
                     if (simulation.Statics.StaticExists(sh)) {
@@ -1369,7 +1403,7 @@ public final class BlockFractureManager {
                 removeShardFromBepu(b);
             }
             activeShards.clear();
-            bodyMapByHandle.clear();
+            java.util.Arrays.fill(bodyByHandleArray, null);
             clearWorldStaticsInternal();
             for (KinematicEntityProxy p : entityProxiesById.values()) {
                 if (simulation != null && simulation.Bodies.BodyExists(p.handle)) {
@@ -1503,12 +1537,26 @@ public final class BlockFractureManager {
         VoronoiShardPrototypePool.getInstance().shutdown();
     }
 
-    private record WorldBlockStatic(
-            long blockKey,
-            List<StaticHandle> handles,
-            List<TypedIndex> customShapes,
-            long lastSeenStep
-    ) {
+    private static final class WorldBlockStatic {
+        final long blockKey;
+        final List<StaticHandle> handles;
+        final List<TypedIndex> customShapes;
+        long lastSeenStep;
+
+        WorldBlockStatic(long blockKey, List<StaticHandle> handles, List<TypedIndex> customShapes, long lastSeenStep) {
+            this.blockKey = blockKey;
+            this.handles = handles;
+            this.customShapes = customShapes;
+            this.lastSeenStep = lastSeenStep;
+        }
+
+        List<StaticHandle> handles() {
+            return handles;
+        }
+
+        List<TypedIndex> customShapes() {
+            return customShapes;
+        }
     }
 
     private static final class KinematicEntityProxy {
@@ -1568,7 +1616,7 @@ public final class BlockFractureManager {
 
         public float ageSec = 0.0f;
         public float maxLifetimeSec;
-        public volatile long lastSoundNanos = 0L;
+        public volatile long lastSoundStep = -100L;
         public int lastSyncBx = Integer.MIN_VALUE;
         public int lastSyncBy = Integer.MIN_VALUE;
         public int lastSyncBz = Integer.MIN_VALUE;
@@ -1654,9 +1702,9 @@ public final class BlockFractureManager {
                 ContactManifold.IContactManifold manifold,
                 PairMaterialProperties material) {
             ShardRigidBody shardA = (pair.A.Mobility() == CollidableReference.CollidableMobility.Dynamic)
-                    ? bodyMapByHandle.get(pair.A.BodyHandle().Value) : null;
+                    ? getBodyByHandle(pair.A.BodyHandle().Value) : null;
             ShardRigidBody shardB = (pair.B.Mobility() == CollidableReference.CollidableMobility.Dynamic)
-                    ? bodyMapByHandle.get(pair.B.BodyHandle().Value) : null;
+                    ? getBodyByHandle(pair.B.BodyHandle().Value) : null;
 
             ShardMaterialProfile profA = (shardA != null) ? shardA.material : ShardMaterialProfile.DEFAULT_STONE;
             ShardMaterialProfile profB = (shardB != null) ? shardB.material : profA;
@@ -1665,24 +1713,22 @@ public final class BlockFractureManager {
                     ? 0.5f * (profA.friction + profB.friction)
                     : profA.friction;
             material.MaximumRecoveryVelocity = 1.65f;
-            float freq = (shardA != null && shardB != null)
-                    ? 0.5f * (profA.contactSpringFreq + profB.contactSpringFreq)
-                    : profA.contactSpringFreq;
-            float damp = (shardA != null && shardB != null)
-                    ? 0.5f * (profA.contactDampingRatio + profB.contactDampingRatio)
-                    : profA.contactDampingRatio;
-            material.SpringSettings = new SpringSettings(freq, damp);
+            // Zero-allocation cached SpringSettings (eliminates tens of thousands of GC allocs/step under debris piles!)
+            material.SpringSettings = (shardB != null && profB.contactSpringFreq > profA.contactSpringFreq)
+                    ? profB.cachedSpringSettings
+                    : profA.cachedSpringSettings;
 
             // Detect significant impacts for sound + momentum secondary block shatter + entity knockback
-            if (manifold.Count() > 0 && sim != null && (shardA != null || shardB != null)) {
+            if (manifold.Count() > 0 && sim != null && (shardA != null || shardB != null)
+                    && pendingImpactEvents.size() < 64) {
                 ShardRigidBody primary = (shardA != null) ? shardA : shardB;
-                CollidableReference other = (shardA != null) ? pair.B : pair.A;
-                long nowNs = System.nanoTime();
-                if (nowNs - primary.lastSoundNanos > 110_000_000L && sim.Bodies.BodyExists(primary.bodyHandle)) {
+                long curStep = simStepCounter;
+                if (curStep - primary.lastSoundStep >= 7L && sim.Bodies.BodyExists(primary.bodyHandle)) {
                     BodyVelocity v = sim.Bodies.GetBodyReference(primary.bodyHandle).Velocity();
                     float speedSq = v.Linear.X * v.Linear.X + v.Linear.Y * v.Linear.Y + v.Linear.Z * v.Linear.Z;
                     if (speedSq > 5.76f) { // > 2.4 m/s
-                        primary.lastSoundNanos = nowNs;
+                        primary.lastSoundStep = curStep;
+                        CollidableReference other = (shardA != null) ? pair.B : pair.A;
                         float speed = (float) Math.sqrt(speedSq);
                         float invSpd = 1.0f / speed;
                         long hitBlockKey = Long.MIN_VALUE;
@@ -1694,17 +1740,15 @@ public final class BlockFractureManager {
                             Integer eid = entityIdByKinematicHandle.get(other.BodyHandle().Value);
                             if (eid != null) hitEntId = eid;
                         }
-                        if (pendingImpactEvents.size() < 64) {
-                            pendingImpactEvents.add(new ImpactEvent(
-                                    primary.posX, primary.posY, primary.posZ,
-                                    speed,
-                                    primary.massKg * speed,
-                                    v.Linear.X * invSpd, v.Linear.Y * invSpd, v.Linear.Z * invSpd,
-                                    primary.sourceBlockState,
-                                    hitBlockKey,
-                                    hitEntId
-                            ));
-                        }
+                        pendingImpactEvents.add(new ImpactEvent(
+                                primary.posX, primary.posY, primary.posZ,
+                                speed,
+                                primary.massKg * speed,
+                                v.Linear.X * invSpd, v.Linear.Y * invSpd, v.Linear.Z * invSpd,
+                                primary.sourceBlockState,
+                                hitBlockKey,
+                                hitEntId
+                        ));
                     }
                 }
             }
@@ -1791,14 +1835,18 @@ public final class BlockFractureManager {
             float wX = cachedWindX;
             float wZ = cachedWindZ;
 
+            boolean isFixedDt = Math.abs(cachedDt - FIXED_DT) < 1e-5f;
+            float baseLd = baseLinDamp.lane(0);
+            float baseAd = baseAngDamp.lane(0);
+
             for (int lane = 0; lane < lanes; lane++) {
-                linDampArr[lane] = baseLinDamp.lane(lane);
-                angDampArr[lane] = baseAngDamp.lane(lane);
+                linDampArr[lane] = baseLd;
+                angDampArr[lane] = baseAd;
                 if (activeSet != null) {
                     int bIdx = bodyIndices.lane(lane);
                     if (bIdx >= 0 && bIdx < activeSet.Count) {
                         BodyHandle h = activeSet.IndexToHandle.get(bIdx);
-                        ShardRigidBody body = bodyMapByHandle.get(h.Value);
+                        ShardRigidBody body = getBodyByHandle(h.Value);
                         if (body != null) {
                             ShardMaterialProfile mp = body.material;
                             float drag = mp.windDragGain;
@@ -1808,8 +1856,13 @@ public final class BlockFractureManager {
                                 // Gentle fluttering lift against gravity for leaf wafers
                                 extraLiftY[lane] = 9.5f * cachedDt;
                             }
-                            linDampArr[lane] = (float) Math.pow(Math.max(0.05, 1.0 - mp.linearDamping), cachedDt);
-                            angDampArr[lane] = (float) Math.pow(Math.max(0.05, 1.0 - mp.angularDamping), cachedDt);
+                            if (isFixedDt) {
+                                linDampArr[lane] = mp.linDampFixed60;
+                                angDampArr[lane] = mp.angDampFixed60;
+                            } else {
+                                linDampArr[lane] = (float) Math.pow(Math.max(0.05, 1.0 - mp.linearDamping), cachedDt);
+                                angDampArr[lane] = (float) Math.pow(Math.max(0.05, 1.0 - mp.angularDamping), cachedDt);
+                            }
                         }
                     }
                 }

@@ -595,6 +595,9 @@ public final class VulkanContext {
             net.chiretallyn.jing_zero.threading.CpuThreadScheduler.disableProcessPowerThrottling();
             net.chiretallyn.jing_zero.threading.CpuThreadScheduler.pinCurrentThreadForRender();
 
+            // 0.5 Initialize NVIDIA Streamline BEFORE loading Vulkan loader so sl.interposer hooks cleanly
+            VulkanDlssUpscaler.getInstance().initEarlyBeforeVulkan();
+
             // 1. Ensure Vulkan Loader is bound
             VulkanLoader.ensureLoaded();
 

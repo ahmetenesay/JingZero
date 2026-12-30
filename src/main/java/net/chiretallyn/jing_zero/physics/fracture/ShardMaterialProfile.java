@@ -1,5 +1,6 @@
 package net.chiretallyn.jing_zero.physics.fracture;
 
+import net.chiretallyn.bepu.physics.constraints.SpringSettings;
 import net.minecraft.core.BlockPos;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.Level;
@@ -35,6 +36,9 @@ public final class ShardMaterialProfile {
     public final float contactDampingRatio;
     public final float linearDamping;
     public final float angularDamping;
+    public final float linDampFixed60;
+    public final float angDampFixed60;
+    public final SpringSettings cachedSpringSettings;
     public final float windDragGain;
     public final float countMultiplier;
     public final boolean translucent;
@@ -66,6 +70,9 @@ public final class ShardMaterialProfile {
         this.contactDampingRatio = contactDampingRatio;
         this.linearDamping = linearDamping;
         this.angularDamping = angularDamping;
+        this.linDampFixed60 = (float) Math.pow(Math.max(0.05, 1.0 - linearDamping), 1.0 / 60.0);
+        this.angDampFixed60 = (float) Math.pow(Math.max(0.05, 1.0 - angularDamping), 1.0 / 60.0);
+        this.cachedSpringSettings = new SpringSettings(contactSpringFreq, contactDampingRatio);
         this.windDragGain = windDragGain;
         this.countMultiplier = countMultiplier;
         this.translucent = translucent;

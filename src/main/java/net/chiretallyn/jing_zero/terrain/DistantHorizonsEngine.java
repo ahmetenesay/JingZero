@@ -134,6 +134,10 @@ public final class DistantHorizonsEngine {
     private long lastSeed = Long.MIN_VALUE;
     private volatile boolean hasMoreProgressiveTiles = false;
     private int lastMaskHash = 0;
+    private final int[] lastBuiltMaskBits = new int[LOADED_MASK_WORDS];
+    private final int[] prevBuiltMaskBits = new int[LOADED_MASK_WORDS];
+    private boolean hasLastBuiltMask = false;
+    private long lastMaskRebuildNs = 0L;
     private int lastDeviceMode = -1;
     private int lastDistanceBlocks = -1;
     private int lastLodLevels = -1;
@@ -834,8 +838,16 @@ public final class DistantHorizonsEngine {
                 opParts[s] = lo;
                 watParts[s] = lw;
             });
+            int[] opVertOff = new int[numSlices];
+            int[] opIdxOff = new int[numSlices];
+            int[] watVertOff = new int[numSlices];
+            int[] watIdxOff = new int[numSlices];
             int totOpV = 0, totOpI = 0, totWatV = 0, totWatI = 0;
             for (int s = 0; s < numSlices; s++) {
+                opVertOff[s] = totOpV;
+                opIdxOff[s] = totOpI;
+                watVertOff[s] = totWatV;
+                watIdxOff[s] = totWatI;
                 if (opParts[s] != null) {
                     totOpV += opParts[s].vCount;
                     totOpI += opParts[s].iCount;
@@ -845,16 +857,33 @@ public final class DistantHorizonsEngine {
                     totWatI += watParts[s].iCount;
                 }
             }
-            MeshAccum op = new MeshAccum(Math.max(1024, totOpV), Math.max(1536, totOpI));
-            MeshAccum wat = new MeshAccum(Math.max(256, totWatV), Math.max(384, totWatI));
-            for (int s = 0; s < numSlices; s++) {
-                if (opParts[s] != null) op.appendFrom(opParts[s]);
-                if (watParts[s] != null) wat.appendFrom(watParts[s]);
+            // Parallelized prefix-sum merge across TBB workers (eliminates single-thread 115MB copy cliff!)
+            final MeshAccum op = new MeshAccum(Math.max(1024, totOpV), Math.max(1536, totOpI));
+            final MeshAccum wat = new MeshAccum(Math.max(256, totWatV), Math.max(384, totWatI));
+            op.vCount = totOpV;
+            op.iCount = totOpI;
+            wat.vCount = totWatV;
+            wat.iCount = totWatI;
+            net.chiretallyn.jing_zero.threading.TbbParallel.parallelFor(0, numSlices, sIdx -> {
+                int s = (int) sIdx;
+                if (opParts[s] != null) {
+                    op.copySliceInto(opParts[s], opVertOff[s], opIdxOff[s]);
+                }
+                if (watParts[s] != null) {
+                    wat.copySliceInto(watParts[s], watVertOff[s], watIdxOff[s]);
+                }
+            });
+            net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.CachedChunkMeshlets builtMeshlets = null;
+            if (op.vCount > 0 && op.iCount > 0
+                    && net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance().isMeshletPipelineReady()) {
+                builtMeshlets = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.buildCachedDhMeshlets(
+                        op.pos, op.norm, op.uv, op.rgba, op.light, op.slice, op.phys, op.flags, op.idx, op.vCount, op.iCount);
             }
             return new DhMeshCpuData(
                     (float) originX, (float) originZ,
                     op.pos, op.norm, op.uv, op.rgba, op.light, op.slice, op.phys, op.flags, op.idx, op.vCount, op.iCount,
-                    wat.pos, wat.norm, wat.uv, wat.rgba, wat.light, wat.slice, wat.phys, wat.flags, wat.idx, wat.vCount, wat.iCount);
+                    wat.pos, wat.norm, wat.uv, wat.rgba, wat.light, wat.slice, wat.phys, wat.flags, wat.idx, wat.vCount, wat.iCount,
+                    builtMeshlets);
         }
 
         MeshAccum op = new MeshAccum(16384, 24576);
@@ -867,11 +896,18 @@ public final class DistantHorizonsEngine {
             buildSmoothMeshFromTiles(ctx, originX, originZ, textureMode, maskMinCx, maskMinCz, loadedMaskBits,
                     leafTiles, tileLookup, cliffStateId, cliffRgba, cliffMat, fullDayLight, fullLavaLight, op, wat, MAX_TOTAL_QUADS);
         }
+        net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.CachedChunkMeshlets builtMeshlets = null;
+        if (op.vCount > 0 && op.iCount > 0
+                && net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance().isMeshletPipelineReady()) {
+            builtMeshlets = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.buildCachedDhMeshlets(
+                    op.pos, op.norm, op.uv, op.rgba, op.light, op.slice, op.phys, op.flags, op.idx, op.vCount, op.iCount);
+        }
 
         return new DhMeshCpuData(
                 (float) originX, (float) originZ,
                 op.pos, op.norm, op.uv, op.rgba, op.light, op.slice, op.phys, op.flags, op.idx, op.vCount, op.iCount,
-                wat.pos, wat.norm, wat.uv, wat.rgba, wat.light, wat.slice, wat.phys, wat.flags, wat.idx, wat.vCount, wat.iCount);
+                wat.pos, wat.norm, wat.uv, wat.rgba, wat.light, wat.slice, wat.phys, wat.flags, wat.idx, wat.vCount, wat.iCount,
+                builtMeshlets);
     }
 
     // -------------------------------------------------------------------------
@@ -1698,8 +1734,7 @@ public final class DistantHorizonsEngine {
                 || HybridWorkloadScheduler.getInstance().shouldOffloadDhToCpu();
         int effectiveDeviceMode = offloadToCpu ? 0 : 1;
 
-        boolean configChanged = (centerSnapX != lastCenterSnapX || centerSnapZ != lastCenterSnapZ
-                || (!hasMoreProgressiveTiles && maskHash != lastMaskHash)
+        boolean hardConfigChanged = (centerSnapX != lastCenterSnapX || centerSnapZ != lastCenterSnapZ
                 || effectiveDeviceMode != lastDeviceMode
                 || effDistBlocks != lastDistanceBlocks
                 || lodLevels != lastLodLevels
@@ -1707,10 +1742,35 @@ public final class DistantHorizonsEngine {
                 || lodTextureMode != lastTextureMode
                 || lodGeometryMode != lastGeometryMode);
 
+        // Debounce loaded-chunk mask rebuilds so 1-chunk border oscillation can NEVER trigger
+        // continuous 2.85M-vertex full-horizon rebuilds twice per second (A<->B ping-pong sawtooth)!
+        boolean maskRebuildDue = false;
+        if (!hardConfigChanged && !hasMoreProgressiveTiles && maskHash != lastMaskHash) {
+            if (!hasLastBuiltMask) {
+                maskRebuildDue = true;
+            } else if (!Arrays.equals(loadedMaskBits, lastBuiltMaskBits)
+                    && !Arrays.equals(loadedMaskBits, prevBuiltMaskBits)) {
+                int changedBits = 0;
+                for (int i = 0; i < LOADED_MASK_WORDS; i++) {
+                    changedBits += Integer.bitCount(loadedMaskBits[i] ^ lastBuiltMaskBits[i]);
+                }
+                long elapsedNs = System.nanoTime() - lastMaskRebuildNs;
+                maskRebuildDue = (changedBits >= 16 && elapsedNs >= 2_500_000_000L)
+                        || (changedBits > 0 && elapsedNs >= 6_000_000_000L);
+            }
+        }
+        boolean configChanged = hardConfigChanged || maskRebuildDue;
+
         boolean shouldStepProgressive = hasMoreProgressiveTiles && (--progressiveTickCooldown <= 0);
         if ((configChanged || shouldStepProgressive) && !buildInFlight.get()) {
             lastCenterSnapX = centerSnapX;
             lastCenterSnapZ = centerSnapZ;
+            if (hasLastBuiltMask) {
+                System.arraycopy(lastBuiltMaskBits, 0, prevBuiltMaskBits, 0, LOADED_MASK_WORDS);
+            }
+            System.arraycopy(loadedMaskBits, 0, lastBuiltMaskBits, 0, LOADED_MASK_WORDS);
+            hasLastBuiltMask = true;
+            lastMaskRebuildNs = System.nanoTime();
             lastMaskHash = maskHash;
             lastDeviceMode = effectiveDeviceMode;
             lastDistanceBlocks = effDistBlocks;
@@ -1810,7 +1870,13 @@ public final class DistantHorizonsEngine {
                                 wCtx, fSnapX, fSnapZ, fTexMode, fGeomMode,
                                 fMaskX, fMaskZ, loadedMaskBits, readyPairs, tileLookup);
                         this.lastUploadedTileCount = incomplete ? tileCountNow : 0;
-                        completedMeshUpload.set(built);
+                        DhMeshCpuData discarded = completedMeshUpload.getAndSet(built);
+                        if (discarded != null && discarded.opaqueMeshlets() != null) {
+                            try {
+                                discarded.opaqueMeshlets().close();
+                            } catch (Throwable ignored) {
+                            }
+                        }
                     }
                 } catch (Throwable t) {
                     LOGGER.warn("[DistantHorizonsEngine] Async DH build warning: {}", t.getMessage());
@@ -1906,7 +1972,9 @@ public final class DistantHorizonsEngine {
         float holeHalf = Math.max(64.0f, (float) this.lodTransitionThreshold * 32.0f);
         if (data.opV() > 0 && data.opI() > 0) {
             var gPipe = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.getInstance();
-            if (gPipe.isMeshletPipelineReady()) {
+            // Reuse pre-built off-thread CachedChunkMeshlets (eliminates Render-thread 45K-meshlet pack freeze!)
+            newOpaqueMeshlets = data.opaqueMeshlets();
+            if (newOpaqueMeshlets == null && gPipe.isMeshletPipelineReady()) {
                 newOpaqueMeshlets = net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.buildCachedDhMeshlets(
                         data.opPos(), data.opNorm(), data.opUv(),
                         data.opRgba(), data.opLight(), data.opSlice(), data.opPhys(), data.opFlags(),
@@ -2267,7 +2335,14 @@ public final class DistantHorizonsEngine {
         pendingGpuJob = null;
         inFlightGpuReadback = null;
         readyGpuPayload.set(null);
-        completedMeshUpload.set(null);
+        DhMeshCpuData leftover = completedMeshUpload.getAndSet(null);
+        if (leftover != null && leftover.opaqueMeshlets() != null) {
+            try {
+                leftover.opaqueMeshlets().close();
+            } catch (Throwable ignored) {
+            }
+        }
+        hasLastBuiltMask = false;
         releaseLodBlases();
         if (!device.equals(MemorySegment.NULL)) {
             MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
@@ -2425,6 +2500,24 @@ public final class DistantHorizonsEngine {
             vCount += 3;
         }
 
+        void copySliceInto(MeshAccum src, int dstBaseV, int dstBaseI) {
+            if (src == null || src.vCount <= 0 || src.iCount <= 0) return;
+            System.arraycopy(src.pos, 0, this.pos, dstBaseV * 3, src.vCount * 3);
+            System.arraycopy(src.norm, 0, this.norm, dstBaseV * 3, src.vCount * 3);
+            System.arraycopy(src.uv, 0, this.uv, dstBaseV * 2, src.vCount * 2);
+            System.arraycopy(src.rgba, 0, this.rgba, dstBaseV, src.vCount);
+            System.arraycopy(src.light, 0, this.light, dstBaseV, src.vCount);
+            System.arraycopy(src.slice, 0, this.slice, dstBaseV, src.vCount);
+            System.arraycopy(src.phys, 0, this.phys, dstBaseV, src.vCount);
+            System.arraycopy(src.flags, 0, this.flags, dstBaseV, src.vCount);
+            int[] sIdx = src.idx;
+            int[] dIdx = this.idx;
+            int n = src.iCount;
+            for (int k = 0; k < n; k++) {
+                dIdx[dstBaseI + k] = sIdx[k] + dstBaseV;
+            }
+        }
+
         void appendFrom(MeshAccum src) {
             if (src == null || src.vCount <= 0 || src.iCount <= 0) return;
             ensureVerts(src.vCount, src.iCount);
@@ -2572,6 +2665,7 @@ public final class DistantHorizonsEngine {
             float[] opPos, float[] opNorm, float[] opUv,
             int[] opRgba, int[] opLight, int[] opSlice, int[] opPhys, int[] opFlags, int[] opIdx, int opV, int opI,
             float[] wPos, float[] wNorm, float[] wUv,
-            int[] wRgba, int[] wLight, int[] wSlice, int[] wPhys, int[] wFlags, int[] wIdx, int wV, int wI) {
+            int[] wRgba, int[] wLight, int[] wSlice, int[] wPhys, int[] wFlags, int[] wIdx, int wV, int wI,
+            net.chiretallyn.jing_zero.vulkan.VulkanGraphicsPipeline.CachedChunkMeshlets opaqueMeshlets) {
     }
 }

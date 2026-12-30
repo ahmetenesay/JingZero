@@ -146,10 +146,9 @@ public final class JvmTopologyArgAdvisor {
         args.add("-XX:+UnlockExperimentalVMOptions");
         args.add("-XX:+UnlockDiagnosticVMOptions");
 
-        // Topology-scaled Memory & Heap
+        // Topology-scaled Memory & Heap (no -XX:+AlwaysPreTouch: avoids eager uncommitted region pretouch SIGSEGV under Windows commit pressure)
         args.add("-Xms" + xmsGb + "G");
         args.add("-Xmx" + xmxGb + "G");
-        args.add("-XX:+AlwaysPreTouch");
 
         // Generational Shenandoah GC
         args.add("-XX:+UseShenandoahGC");
@@ -250,7 +249,8 @@ public final class JvmTopologyArgAdvisor {
             Files.createDirectories(dir);
             if (Files.isRegularFile(cachePath)) {
                 String existing = Files.readString(cachePath, StandardCharsets.UTF_8);
-                if (existing.contains("topologyFingerprint=" + profile.fingerprint())) {
+                if (existing.contains("topologyFingerprint=" + profile.fingerprint())
+                        && !existing.contains("-XX:+AlwaysPreTouch")) {
                     return cachePath;
                 }
             }
@@ -300,9 +300,6 @@ public final class JvmTopologyArgAdvisor {
         }
         if (!joined.contains("-XX:ShenandoahGCMode=generational")) {
             missing.add("-XX:ShenandoahGCMode=generational");
-        }
-        if (!joined.contains("-XX:+AlwaysPreTouch")) {
-            missing.add("-XX:+AlwaysPreTouch");
         }
         if (!joined.contains("-XX:+UseCompactObjectHeaders")) {
             missing.add("-XX:+UseCompactObjectHeaders");

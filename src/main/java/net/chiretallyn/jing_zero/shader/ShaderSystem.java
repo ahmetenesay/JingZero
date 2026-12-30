@@ -2953,22 +2953,22 @@ public final class ShaderSystem {
                                     imgXessOutput.image(), imgXessOutput.imageView(), imgXessOutput.memoryHandle(), displayWidth, displayHeight, 97,
                                     scratchCurProj, scratchProjInv,
                                     scratchClipToPrevClip, scratchPrevClipToClip, scratchViewInv,
-                                    lastJitterX, lastJitterY, frameCounter <= 1, (float) Math.toRadians(70.0));
+                                    lastJitterX, lastJitterY, frameCounter <= 1, (float) Math.toRadians(70.0), frameCounter);
                         } else if (cfgStreamlineNisEnabled) {
                             dlssRan = sl.executeNis(
                                     cmd,
                                     imgDenoised.image(), denoisedMip0, imgDenoised.memoryHandle(), width, height, 97, denoisedMipLevels,
                                     imgXessOutput.image(), imgXessOutput.imageView(), imgXessOutput.memoryHandle(), displayWidth, displayHeight, 97);
                         }
-                        if (cfgDeepDvcEnabled) {
+                        if (cfgDeepDvcEnabled && !sl.hasFailedBind()) {
                             if (dlssRan) {
-                                // Chain DeepDVC on the upscaled GENERAL target with proper resource tagging
+                                // Chain DeepDVC on the upscaled GENERAL target reusing the SAME Streamline frame token
                                 transitionImage(cmd, imgXessOutput.image(), 1, 1, shaderRwAccess, shaderRwAccess,
                                         Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT(), 1, arena);
                                 boolean dvcOk = sl.executeDeepDvc(cmd,
                                         imgXessOutput.image(), imgXessOutput.imageView(), imgXessOutput.memoryHandle(),
                                         displayWidth, displayHeight, 97,
-                                        lastJitterX, lastJitterY, frameCounter <= 1, (float) Math.toRadians(70.0));
+                                        lastJitterX, lastJitterY, frameCounter <= 1, (float) Math.toRadians(70.0), frameCounter);
                                 if (frameCounter <= 2) {
                                     LOGGER.info("[ShaderSystem] DeepDVC (chained) frame={} ok={}", frameCounter, dvcOk);
                                 }
@@ -2981,7 +2981,7 @@ public final class ShaderSystem {
                                 boolean dvcOk = sl.executeDeepDvc(cmd,
                                         imgDenoised.image(), denoisedMip0, imgDenoised.memoryHandle(),
                                         width, height, 97,
-                                        lastJitterX, lastJitterY, frameCounter <= 1, (float) Math.toRadians(70.0));
+                                        lastJitterX, lastJitterY, frameCounter <= 1, (float) Math.toRadians(70.0), frameCounter);
                                 if (frameCounter <= 2) {
                                     LOGGER.info("[ShaderSystem] DeepDVC (standalone) frame={} ok={}", frameCounter, dvcOk);
                                 }

@@ -90,44 +90,50 @@ public final class JvmArgsRequirementScreen extends Screen {
         }
 
         int panelW = Math.min(this.width - 32, 540);
+        int innerW = Math.max(120, panelW - 16);
         int panelX = (this.width - panelW) / 2;
-        int y = 16;
+        int y = 14;
 
-        // Title & mandatory gate notice
+        // Title & mandatory gate notice (wrapped cleanly for narrow viewports)
         guiGraphics.drawCenteredString(this.font,
                 "§6§lJingZero — Zorunlu JVM Argümanı Denetimi", this.width / 2, y, 0xFFFFCC44);
-        y += 14;
-        guiGraphics.drawCenteredString(this.font,
-                "§cOyun zorunlu JingZero ve işlemci topolojisine özel JVM argümanları verilmeden başlatılamaz.",
-                this.width / 2, y, 0xFFFF7766);
-        y += 16;
+        y += 13;
+        List<FormattedCharSequence> subLines = this.font.split(
+                Component.literal("§cOyun zorunlu JingZero ve işlemci topolojisine özel JVM argümanları verilmeden başlatılamaz."),
+                innerW);
+        for (FormattedCharSequence line : subLines) {
+            guiGraphics.drawCenteredString(this.font, line, this.width / 2, y, 0xFFFF7766);
+            y += 10;
+        }
+        y += 4;
 
-        // Hardware Topology Summary Box
+        // Hardware Topology Summary Box (dynamically wrapped so NO line ever overflows!)
         JvmTopologyArgAdvisor.TopologySnapshot topo = audit.profile().topology();
-        int topoBoxH = 48;
-        guiGraphics.fill(panelX, y, panelX + panelW, y + topoBoxH, 0xC810141C);
-        guiGraphics.renderOutline(panelX, y, panelW, topoBoxH, 0xFF7B7368);
-        guiGraphics.drawString(this.font,
-                "§eAlgılanan Donanım: §f" + topo.cpuName() + " §7[" + topo.coreTopologySummary() + "]",
-                panelX + 8, y + 6, 0xFFEAEAEA, true);
-        guiGraphics.drawString(this.font,
+        List<FormattedCharSequence> topoLines = new java.util.ArrayList<>();
+        topoLines.addAll(this.font.split(Component.literal(
+                "§eAlgılanan Donanım: §f" + topo.cpuName() + " §7[" + topo.coreTopologySummary() + "]"), innerW));
+        topoLines.addAll(this.font.split(Component.literal(
                 "§eSIMD / Önbellek / RAM: §f" + topo.simdTier()
                         + "  |  L2: " + (topo.l2Bytes() / (1024L * 1024L)) + " MB"
                         + "  |  L3: " + (topo.l3Bytes() / (1024L * 1024L)) + " MB"
                         + "  |  Hat: " + topo.cacheLineBytes() + "B"
-                        + "  |  RAM: " + topo.totalRamGb() + " GB",
-                panelX + 8, y + 19, 0xFFD8D8D8, true);
-        guiGraphics.drawString(this.font,
-                "§eTopoloji Hesabı: §b" + audit.profile().dynamicParameters(),
-                panelX + 8, y + 32, 0xFFAEDDFF, true);
+                        + "  |  RAM: " + topo.totalRamGb() + " GB"), innerW));
+        topoLines.addAll(this.font.split(Component.literal(
+                "§eTopoloji Hesabı: §b" + audit.profile().dynamicParameters()), innerW));
+        int topoBoxH = 12 + topoLines.size() * 11;
+        guiGraphics.fill(panelX, y, panelX + panelW, y + topoBoxH, 0xC810141C);
+        guiGraphics.renderOutline(panelX, y, panelW, topoBoxH, 0xFF7B7368);
+        for (int i = 0; i < topoLines.size(); i++) {
+            guiGraphics.drawString(this.font, topoLines.get(i), panelX + 8, y + 6 + i * 11, 0xFFEAEAEA, true);
+        }
         y += topoBoxH + 8;
 
         // Missing flags panel
         int missingCount = audit.missingMandatoryArgs().size();
         String missingLine = "Eksik Zorunlu Argümanlar (" + missingCount + "): "
                 + String.join("  ", audit.missingMandatoryArgs());
-        List<FormattedCharSequence> missingWrapped = this.font.split(Component.literal(missingLine), panelW - 16);
-        int missShow = Math.min(missingWrapped.size(), 3);
+        List<FormattedCharSequence> missingWrapped = this.font.split(Component.literal(missingLine), innerW);
+        int missShow = Math.min(missingWrapped.size(), 4);
         int missBoxH = 12 + missShow * 10;
         guiGraphics.fill(panelX, y, panelX + panelW, y + missBoxH, 0xC8261010);
         guiGraphics.renderOutline(panelX, y, panelW, missBoxH, 0xFFAA4444);
@@ -136,9 +142,17 @@ public final class JvmArgsRequirementScreen extends Screen {
         }
         y += missBoxH + 8;
 
+        // Cache file path note (wrapped safely above buttons)
+        String cachePathStr = (audit.cacheFile() != null)
+                ? audit.cacheFile().toAbsolutePath().toString()
+                : "config/jing_zero_jvm_args.cache";
+        List<FormattedCharSequence> cacheLines = this.font.split(
+                Component.literal("§7Önbellek dosyası kaydedildi: §f" + cachePathStr), innerW);
+        int cacheBlockH = cacheLines.size() * 10;
+        int cacheStartY = this.height - 36 - cacheBlockH;
+
         // Full Recommended Copyable JVM Args Box
-        int bottomReserve = 52;
-        int argsBoxH = Math.max(54, (this.height - bottomReserve) - y);
+        int argsBoxH = Math.max(48, (cacheStartY - 6) - y);
         guiGraphics.fill(panelX, y, panelX + panelW, y + argsBoxH, 0xDC0A0D14);
         guiGraphics.renderOutline(panelX, y, panelW, argsBoxH, 0xFF8D8477);
         guiGraphics.drawString(this.font,
@@ -146,19 +160,16 @@ public final class JvmArgsRequirementScreen extends Screen {
                 panelX + 8, y + 6, 0xFFB8F0A8, true);
 
         List<FormattedCharSequence> argLines = this.font.split(
-                Component.literal(audit.profile().singleLineArgs()), panelW - 16);
+                Component.literal(audit.profile().singleLineArgs()), innerW);
         int maxArgLines = Math.max(1, (argsBoxH - 22) / 10);
         for (int i = 0; i < Math.min(argLines.size(), maxArgLines); i++) {
             guiGraphics.drawString(this.font, argLines.get(i), panelX + 8, y + 19 + i * 10, 0xFFE6E6E6, false);
         }
 
-        // Cache file path note
-        String cachePathStr = (audit.cacheFile() != null)
-                ? audit.cacheFile().toAbsolutePath().toString()
-                : "config/jing_zero_jvm_args.cache";
-        guiGraphics.drawCenteredString(this.font,
-                "§7Önbellek dosyası kaydedildi: §f" + cachePathStr,
-                this.width / 2, this.height - 46, 0xFFCCCCCC);
+        for (int i = 0; i < cacheLines.size(); i++) {
+            guiGraphics.drawCenteredString(this.font, cacheLines.get(i),
+                    this.width / 2, cacheStartY + i * 10, 0xFFCCCCCC);
+        }
 
         super.render(guiGraphics, mouseX, mouseY, partialTick);
     }

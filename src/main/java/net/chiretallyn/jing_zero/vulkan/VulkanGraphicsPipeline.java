@@ -65,10 +65,11 @@ public final class VulkanGraphicsPipeline {
     private static final int MESHLET_SCRATCH_PRIMS_PER_SLOT = 65_536;
     private static final int MESHLET_MAX_VERTICES = MESHLET_ARENA_MAX_VERTICES;
     private static final int MESHLET_MAX_PRIMITIVES = MESHLET_ARENA_MAX_PRIMITIVES;
-    // Dedicated pool reserve so standard chunks can NEVER starve or blink out Distant Horizons LODs (sized for 10048m radius!)
-    private static final int DH_RESERVED_MESHLETS = 32768;
-    private static final int DH_RESERVED_VERTICES = 1_048_576;
-    private static final int DH_RESERVED_PRIMITIVES = 1_572_864;
+    // Dedicated pool reserve so standard chunks can NEVER starve or blink out Distant Horizons LODs
+    // (sized for full 10048m radius at dhLodLevels=16 without overflowing back into BLAS fallback!).
+    private static final int DH_RESERVED_MESHLETS = 65536;
+    private static final int DH_RESERVED_VERTICES = 4_194_304;
+    private static final int DH_RESERVED_PRIMITIVES = 4_194_304;
     private static final long MESHLET_DESC_STRIDE = 64L;
     private static final long MESHLET_SCENE_UBO_BYTES = 192L;
     private static final int MESHLET_STAGE_BITS = 0x40 /* TASK_BIT_EXT */ | 0x80 /* MESH_BIT_EXT */;

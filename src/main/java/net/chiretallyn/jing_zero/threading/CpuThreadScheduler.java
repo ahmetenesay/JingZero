@@ -427,16 +427,16 @@ public final class CpuThreadScheduler {
                 }
             }
 
-            // 3. Safe OS thread priority: RENDER_GRAPHICS (+1) ALWAYS outranks AUDIO_REALTIME (0) so
-            //    audio/Embree ART can use idle P-cores via soft CPU Sets and spill freely to E-cores
-            //    under GPU-feed pressure without EVER preempting Render/Vulkan or starving Windows DWM!
+            // 3. Safe OS thread priority: RENDER_GRAPHICS (+1) ALWAYS outranks AUDIO_REALTIME (0) and
+            //    COMPUTE_PARALLEL (-1, HighQoS) so heavy background DH/chunk/BEPU bursts use ALL P+E cores
+            //    at full clock while yielding instantaneously whenever Render/Vulkan/GPU-feed wakes up!
             if (MH_SET_THREAD_PRIORITY != null) {
                 int prio = switch (role) {
                     case RENDER_GRAPHICS -> THREAD_PRIORITY_ABOVE_NORMAL;
-                    case AUDIO_REALTIME, COMPUTE_PARALLEL -> THREAD_PRIORITY_NORMAL;
+                    case AUDIO_REALTIME -> THREAD_PRIORITY_NORMAL;
+                    case COMPUTE_PARALLEL, BACKGROUND_WORKER, IO_LOW_POWER -> THREAD_PRIORITY_BELOW_NORMAL;
                     case SERVER_TICK_ADAPTIVE -> net.chiretallyn.jing_zero.server.tick.AdaptiveTickPriorityGovernor
                             .getInstance().getCurrentWorkerWindowsPriority();
-                    case BACKGROUND_WORKER, IO_LOW_POWER -> THREAD_PRIORITY_BELOW_NORMAL;
                 };
                 if (st.winPrio != prio) {
                     int ok = (int) MH_SET_THREAD_PRIORITY.invokeExact(hThread, prio);

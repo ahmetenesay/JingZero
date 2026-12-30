@@ -140,6 +140,8 @@ public final class VulkanDlssUpscaler {
     private int activeOutH = 0;
     private int activeMode = -1;
     private int frameIndex = 0;
+    private long activeFrameTokenAddr = 0L;
+    private int activeFrameTokenId = -1;
     private int consecutiveEvalFailures = 0;
     private boolean evalErrorLogged = false;
     private boolean evalSuccessLogged = false;
@@ -584,9 +586,11 @@ public final class VulkanDlssUpscaler {
             sl_Preferences.pathsToPlugins(pref, wDirPtrs);
             sl_Preferences.numPathsToPlugins(pref, 1);
         }
+        // Let sl.interposer.dll automatically hook Vulkan (vkCmdBindPipeline / vkCmdBindDescriptorSets /
+        // vkBeginCommandBuffer / vkQueuePresentKHR -> presentCommon()) since all core Vulkan entrypoints
+        // already route through sl.interposer.dll without manual slHookVk* calls.
         sl_Preferences.flags(pref,
-                (long) DLSS.sl_PreferenceFlags_eUseManualHooking()
-                        | (long) DLSS.sl_PreferenceFlags_eDisableDebugText()
+                (long) DLSS.sl_PreferenceFlags_eDisableDebugText()
                         | (long) DLSS.sl_PreferenceFlags_eUseFrameBasedResourceTagging());
         MemorySegment features = arena.allocateFrom(ValueLayout.JAVA_INT,
                 DLSS.SL_FEATURE_DLSS(),
@@ -897,6 +901,26 @@ public final class VulkanDlssUpscaler {
         return false;
     }
 
+    private MemorySegment acquireFrameToken(Arena arena, int logicalFrameId) {
+        if (logicalFrameId >= 0 && logicalFrameId == activeFrameTokenId && activeFrameTokenAddr != 0L) {
+            return MemorySegment.ofAddress(activeFrameTokenAddr);
+        }
+        int nextIdx = (logicalFrameId >= 0) ? Math.max(frameIndex + 1, logicalFrameId) : (frameIndex + 1);
+        frameIndex = nextIdx;
+        MemorySegment pFrameIdx = arena.allocateFrom(ValueLayout.JAVA_INT, nextIdx);
+        MemorySegment pToken = arena.allocate(ValueLayout.JAVA_LONG);
+        if (DLSS.slGetNewFrameToken(pToken, pFrameIdx) != SL_RESULT_OK) {
+            return MemorySegment.NULL;
+        }
+        long addr = pToken.get(ValueLayout.JAVA_LONG, 0L);
+        if (addr == 0L) {
+            return MemorySegment.NULL;
+        }
+        activeFrameTokenAddr = addr;
+        activeFrameTokenId = logicalFrameId;
+        return MemorySegment.ofAddress(addr);
+    }
+
     /**
      * Evaluates NVIDIA Streamline DeepDVC in-place on a {@code VK_IMAGE_LAYOUT_GENERAL} color image,
      * properly supplying {@code slSetConstants} and tagging {@code SL_BUFFER_SCALING_OUTPUT_COLOR}.
@@ -906,7 +930,15 @@ public final class VulkanDlssUpscaler {
             MemorySegment targetImg, MemorySegment targetView, long targetMem,
             int w, int h, int colorFmt,
             float jitterX, float jitterY, boolean reset, float fovYRad) {
-        if (!cfgDeepDvcEnabled || !deepDvcSupported || !slInitialized || !vulkanBound
+        return executeDeepDvc(cmd, targetImg, targetView, targetMem, w, h, colorFmt, jitterX, jitterY, reset, fovYRad, -1);
+    }
+
+    public synchronized boolean executeDeepDvc(
+            MemorySegment cmd,
+            MemorySegment targetImg, MemorySegment targetView, long targetMem,
+            int w, int h, int colorFmt,
+            float jitterX, float jitterY, boolean reset, float fovYRad, int logicalFrameId) {
+        if (!cfgDeepDvcEnabled || !deepDvcSupported || !slInitialized || !vulkanBound || hasFailedBind()
                 || cmd == null || cmd.equals(MemorySegment.NULL)
                 || targetImg == null || targetImg.equals(MemorySegment.NULL)
                 || targetView == null || targetView.equals(MemorySegment.NULL)
@@ -914,19 +946,20 @@ public final class VulkanDlssUpscaler {
             return false;
         }
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment pFrameIdx = arena.allocateFrom(ValueLayout.JAVA_INT, ++frameIndex);
-            MemorySegment pToken = arena.allocate(ValueLayout.JAVA_LONG);
-            if (DLSS.slGetNewFrameToken(pToken, pFrameIdx) != SL_RESULT_OK) {
+            boolean reusedToken = (logicalFrameId >= 0 && logicalFrameId == activeFrameTokenId && activeFrameTokenAddr != 0L);
+            MemorySegment token = acquireFrameToken(arena, logicalFrameId);
+            if (token.equals(MemorySegment.NULL)) {
                 return false;
             }
-            MemorySegment token = MemorySegment.ofAddress(pToken.get(ValueLayout.JAVA_LONG, 0L));
             MemorySegment vp = sl_ViewportHandle.allocate(arena);
             vp.fill((byte) 0);
             initBaseStructure(sl_ViewportHandle.base(vp), 0x171b6435, 0x9b3c, 0x4fc8, UUID_VIEWPORT, 1L);
 
-            MemorySegment consts = sl_Constants.allocate(arena);
-            populateCameraConstants(consts, null, null, null, null, null, jitterX, jitterY, reset, fovYRad, w, h);
-            DLSS.slSetConstants(consts, token, vp);
+            if (!reusedToken) {
+                MemorySegment consts = sl_Constants.allocate(arena);
+                populateCameraConstants(consts, null, null, null, null, null, jitterX, jitterY, reset, fovYRad, w, h);
+                DLSS.slSetConstants(consts, token, vp);
+            }
 
             final int USAGE_ALL = 0x01 | 0x02 | 0x04 | 0x08;
             MemorySegment rOut = sl_Resource.allocate(arena);
@@ -953,6 +986,26 @@ public final class VulkanDlssUpscaler {
             float[] projCol, float[] projInvCol,
             float[] clipToPrevClipCol, float[] prevClipToClipCol, float[] viewInvCol,
             float jitterX, float jitterY, boolean reset, float fovYRad) {
+        return execute(cmd,
+                colorImg, colorView, colorMem, renderW, renderH, colorFmt, colorMipLevels,
+                mvecImg, mvecView, mvecMem, mvecFmt,
+                depthImg, depthView, depthMem, depthFmt,
+                reactiveImg, reactiveView, reactiveMem, reactiveFmt,
+                outImg, outView, outMem, outW, outH, outFmt,
+                projCol, projInvCol, clipToPrevClipCol, prevClipToClipCol, viewInvCol,
+                jitterX, jitterY, reset, fovYRad, -1);
+    }
+
+    public synchronized boolean execute(
+            MemorySegment cmd,
+            MemorySegment colorImg, MemorySegment colorView, long colorMem, int renderW, int renderH, int colorFmt, int colorMipLevels,
+            MemorySegment mvecImg, MemorySegment mvecView, long mvecMem, int mvecFmt,
+            MemorySegment depthImg, MemorySegment depthView, long depthMem, int depthFmt,
+            MemorySegment reactiveImg, MemorySegment reactiveView, long reactiveMem, int reactiveFmt,
+            MemorySegment outImg, MemorySegment outView, long outMem, int outW, int outH, int outFmt,
+            float[] projCol, float[] projInvCol,
+            float[] clipToPrevClipCol, float[] prevClipToClipCol, float[] viewInvCol,
+            float jitterX, float jitterY, boolean reset, float fovYRad, int logicalFrameId) {
         int featureId = (cfgRayReconstruction && dlssRrSupported && !dlssRrFallbackToSr)
                 ? DLSS.SL_FEATURE_DLSS_RR()
                 : DLSS.SL_FEATURE_DLSS();
@@ -963,7 +1016,18 @@ public final class VulkanDlssUpscaler {
                 reactiveImg, reactiveView, reactiveMem, reactiveFmt,
                 outImg, outView, outMem, outW, outH, outFmt,
                 projCol, projInvCol, clipToPrevClipCol, prevClipToClipCol, viewInvCol,
-                jitterX, jitterY, reset, fovYRad);
+                jitterX, jitterY, reset, fovYRad, logicalFrameId);
+        if (!ok && featureId == DLSS.SL_FEATURE_DLSS_RR() && dlssRrFallbackToSr) {
+            // Immediately retry DLSS Super Resolution in the SAME frame using the same token!
+            ok = executeFeatureWithResources(cmd, DLSS.SL_FEATURE_DLSS(),
+                    colorImg, colorView, colorMem, renderW, renderH, colorFmt, colorMipLevels,
+                    mvecImg, mvecView, mvecMem, mvecFmt,
+                    depthImg, depthView, depthMem, depthFmt,
+                    reactiveImg, reactiveView, reactiveMem, reactiveFmt,
+                    outImg, outView, outMem, outW, outH, outFmt,
+                    projCol, projInvCol, clipToPrevClipCol, prevClipToClipCol, viewInvCol,
+                    jitterX, jitterY, reset, fovYRad, logicalFrameId);
+        }
         return ok;
     }
 
@@ -997,7 +1061,7 @@ public final class VulkanDlssUpscaler {
                 MemorySegment.NULL, MemorySegment.NULL, 0L, 0,
                 outImg, outView, outMem, outW, outH, outFmt,
                 null, null, null, null, null,
-                0.0f, 0.0f, false, (float) Math.toRadians(70.0));
+                0.0f, 0.0f, false, (float) Math.toRadians(70.0), -1);
     }
 
     public synchronized boolean executeNis(
@@ -1017,7 +1081,7 @@ public final class VulkanDlssUpscaler {
             MemorySegment outImg, MemorySegment outView, long outMem, int outW, int outH, int outFmt,
             float[] projCol, float[] projInvCol,
             float[] clipToPrevClipCol, float[] prevClipToClipCol, float[] viewInvCol,
-            float jitterX, float jitterY, boolean reset, float fovYRad) {
+            float jitterX, float jitterY, boolean reset, float fovYRad, int logicalFrameId) {
         if (!slInitialized || !vulkanBound || cmd == null || cmd.equals(MemorySegment.NULL)
                 || colorImg == null || colorImg.equals(MemorySegment.NULL)
                 || outImg == null || outImg.equals(MemorySegment.NULL)) {
@@ -1025,26 +1089,27 @@ public final class VulkanDlssUpscaler {
         }
         long slStart = System.nanoTime();
         try (Arena arena = Arena.ofConfined()) {
-            MemorySegment pFrameIdx = arena.allocateFrom(ValueLayout.JAVA_INT, ++frameIndex);
-            MemorySegment pToken = arena.allocate(ValueLayout.JAVA_LONG);
-            int tokRes = DLSS.slGetNewFrameToken(pToken, pFrameIdx);
-            if (tokRes != SL_RESULT_OK) {
-                recordEvalFailure("slGetNewFrameToken", featureId, tokRes);
+            boolean reusedToken = (logicalFrameId >= 0 && logicalFrameId == activeFrameTokenId && activeFrameTokenAddr != 0L);
+            MemorySegment token = acquireFrameToken(arena, logicalFrameId);
+            if (token.equals(MemorySegment.NULL)) {
+                recordEvalFailure("slGetNewFrameToken", featureId, -1);
                 return false;
             }
-            MemorySegment token = MemorySegment.ofAddress(pToken.get(ValueLayout.JAVA_LONG, 0L));
             MemorySegment vp = sl_ViewportHandle.allocate(arena);
             vp.fill((byte) 0);
             initBaseStructure(sl_ViewportHandle.base(vp), 0x171b6435, 0x9b3c, 0x4fc8, UUID_VIEWPORT, 1L);
 
-            // 1. Supply full per-frame Streamline Constants (matrices, camera basis, jitter, mvec scale, depth convention, reset)
-            MemorySegment consts = sl_Constants.allocate(arena);
-            populateCameraConstants(consts, projCol, projInvCol, clipToPrevClipCol, prevClipToClipCol, viewInvCol,
-                    jitterX, jitterY, reset, fovYRad, outW, outH);
-            int constRes = DLSS.slSetConstants(consts, token, vp);
-            if (constRes != SL_RESULT_OK) {
-                recordEvalFailure("slSetConstants", featureId, constRes);
-                return false;
+            // 1. Supply full per-frame Streamline Constants once per frame token
+            int constRes = SL_RESULT_OK;
+            if (!reusedToken) {
+                MemorySegment consts = sl_Constants.allocate(arena);
+                populateCameraConstants(consts, projCol, projInvCol, clipToPrevClipCol, prevClipToClipCol, viewInvCol,
+                        jitterX, jitterY, reset, fovYRad, outW, outH);
+                constRes = DLSS.slSetConstants(consts, token, vp);
+                if (constRes != SL_RESULT_OK) {
+                    recordEvalFailure("slSetConstants", featureId, constRes);
+                    return false;
+                }
             }
 
             // 2. Tag input/output Vulkan VkImages with exact vkCreateImage usage & mipLevels
