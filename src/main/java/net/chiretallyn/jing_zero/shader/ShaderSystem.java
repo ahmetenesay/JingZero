@@ -578,6 +578,9 @@ public final class ShaderSystem {
     private VulkanVramCleaner.VulkanImageCarrier gbufDummyBlack;
     private VulkanVramCleaner.VulkanImageCarrier sunShadowDummyDepth;
     private MemorySegment sunShadowDummySampler = MemorySegment.NULL;
+    private MemorySegment vklDummy3dImage = MemorySegment.NULL;
+    private MemorySegment vklDummy3dMemory = MemorySegment.NULL;
+    private MemorySegment vklDummy3dView = MemorySegment.NULL;
     private VulkanVramCleaner.VulkanBufferCarrier irradianceBrickCacheCarrier;
     private VulkanVramCleaner.VulkanImageCarrier imgHwrtDepth;
     private VulkanVramCleaner.VulkanImageCarrier imgRestirReservoirA;
@@ -993,6 +996,79 @@ public final class ShaderSystem {
         }
     }
 
+    private boolean ensureVklDummy3dTexture() {
+        if (!vklDummy3dView.equals(MemorySegment.NULL)) {
+            return false;
+        }
+        try (Arena arena = TbbArena.ofConfined()) {
+            MemorySegment vkAlloc = TbbVulkanCallbacks.callbacksSegment();
+            MemorySegment imgInfo = VkImageCreateInfo.allocate(arena);
+            imgInfo.fill((byte) 0);
+            VkImageCreateInfo.sType(imgInfo, Vulkan.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO());
+            VkImageCreateInfo.imageType(imgInfo, 2 /* VK_IMAGE_TYPE_3D */);
+            VkImageCreateInfo.format(imgInfo, 37 /* VK_FORMAT_R8G8B8A8_UNORM */);
+            MemorySegment ext = VkImageCreateInfo.extent(imgInfo);
+            VkExtent3D.width(ext, 1);
+            VkExtent3D.height(ext, 1);
+            VkExtent3D.depth(ext, 1);
+            VkImageCreateInfo.mipLevels(imgInfo, 1);
+            VkImageCreateInfo.arrayLayers(imgInfo, 1);
+            VkImageCreateInfo.samples(imgInfo, 1);
+            VkImageCreateInfo.tiling(imgInfo, 0 /* OPTIMAL */);
+            VkImageCreateInfo.usage(imgInfo, 4 /* SAMPLED */ | 2 /* TRANSFER_DST */);
+            VkImageCreateInfo.sharingMode(imgInfo, 0);
+            VkImageCreateInfo.initialLayout(imgInfo, 0);
+            MemorySegment pImg = arena.allocate(Vulkan.C_POINTER);
+            if (Vulkan.vkCreateImage(device, imgInfo, vkAlloc, pImg) != Vulkan.VK_SUCCESS()) {
+                return false;
+            }
+            MemorySegment img = MemorySegment.ofAddress(pImg.get(ValueLayout.JAVA_LONG, 0));
+
+            MemorySegment memReqs = VkMemoryRequirements.allocate(arena);
+            Vulkan.vkGetImageMemoryRequirements(device, img, memReqs);
+            int memType = findMemoryType(VkMemoryRequirements.memoryTypeBits(memReqs), 1 /* DEVICE_LOCAL */);
+            if (memType < 0) {
+                Vulkan.vkDestroyImage(device, img, vkAlloc);
+                return false;
+            }
+            MemorySegment allocInfo = VkMemoryAllocateInfo.allocate(arena);
+            allocInfo.fill((byte) 0);
+            VkMemoryAllocateInfo.sType(allocInfo, Vulkan.VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO());
+            VkMemoryAllocateInfo.allocationSize(allocInfo, VkMemoryRequirements.size(memReqs));
+            VkMemoryAllocateInfo.memoryTypeIndex(allocInfo, memType);
+            MemorySegment pMem = arena.allocate(Vulkan.C_POINTER);
+            if (Vulkan.vkAllocateMemory(device, allocInfo, vkAlloc, pMem) != Vulkan.VK_SUCCESS()) {
+                Vulkan.vkDestroyImage(device, img, vkAlloc);
+                return false;
+            }
+            MemorySegment mem = MemorySegment.ofAddress(pMem.get(ValueLayout.JAVA_LONG, 0));
+            Vulkan.vkBindImageMemory(device, img, mem, 0L);
+
+            MemorySegment viewInfo = VkImageViewCreateInfo.allocate(arena);
+            viewInfo.fill((byte) 0);
+            VkImageViewCreateInfo.sType(viewInfo, Vulkan.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO());
+            VkImageViewCreateInfo.image(viewInfo, img);
+            VkImageViewCreateInfo.viewType(viewInfo, 2 /* VK_IMAGE_VIEW_TYPE_3D */);
+            VkImageViewCreateInfo.format(viewInfo, 37 /* VK_FORMAT_R8G8B8A8_UNORM */);
+            MemorySegment sr = VkImageViewCreateInfo.subresourceRange(viewInfo);
+            VkImageSubresourceRange.aspectMask(sr, 1);
+            VkImageSubresourceRange.levelCount(sr, 1);
+            VkImageSubresourceRange.layerCount(sr, 1);
+            MemorySegment pView = arena.allocate(Vulkan.C_POINTER);
+            if (Vulkan.vkCreateImageView(device, viewInfo, vkAlloc, pView) != Vulkan.VK_SUCCESS()) {
+                Vulkan.vkDestroyImage(device, img, vkAlloc);
+                Vulkan.vkFreeMemory(device, mem, vkAlloc);
+                return false;
+            }
+            this.vklDummy3dImage = img;
+            this.vklDummy3dMemory = mem;
+            this.vklDummy3dView = MemorySegment.ofAddress(pView.get(ValueLayout.JAVA_LONG, 0));
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private void allocateGBuffers() {
         VulkanContext ctx = VulkanContext.getInstance();
         int storageSampled = 8 | 4 | 1 | 2; // STORAGE | SAMPLED | TRANSFER_SRC | TRANSFER_DST
@@ -1059,6 +1135,7 @@ public final class ShaderSystem {
             }
         }
         net.chiretallyn.jing_zero.terrain.OpenVklAtmosphereEngine.getInstance().ensureInitialized(ctx);
+        boolean createdVklDummy3d = ensureVklDummy3dTexture();
         if (imgFluidSimA == null) {
             imgFluidSimA = ctx.createImageCarrier(FLUID_GRID_SIZE, FLUID_GRID_SIZE, 97 /* R16G16B16A16_SFLOAT */, storageSampled, 1);
         }
@@ -1103,11 +1180,16 @@ public final class ShaderSystem {
         final boolean zeroBrick = createdBrickCache;
         final boolean initDummy = createdGbufDummy;
         final boolean initSunShadowDummy = createdSunShadowDummy;
+        final boolean initVklDummy3d = createdVklDummy3d;
         final boolean rtStagesAvail = this.hwRtSupported;
         ctx.submitOneShotCommand((cmd, cmdArena) -> {
             int shaderRwAccess = Vulkan.VK_ACCESS_SHADER_READ_BIT() | Vulkan.VK_ACCESS_SHADER_WRITE_BIT();
             int rtComputeStage = (rtStagesAvail ? Vulkan.VK_PIPELINE_STAGE_RAY_TRACING_SHADER_BIT_KHR() : 0)
                     | Vulkan.VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT();
+            if (initVklDummy3d && !vklDummy3dImage.equals(MemorySegment.NULL)) {
+                transitionImage(cmd, vklDummy3dImage, 0, 5 /* SHADER_READ_ONLY */, 0,
+                        Vulkan.VK_ACCESS_SHADER_READ_BIT(), Vulkan.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT(), rtComputeStage, 1, cmdArena);
+            }
             if (initSunShadowDummy && sunShadowDummyDepth != null) {
                 MemorySegment dBar = VkImageMemoryBarrier.allocate(cmdArena);
                 net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.writeImageBarrier(
@@ -2245,11 +2327,15 @@ public final class ShaderSystem {
                 writeBuf(VkWriteDescriptorSet.asSlice(writes, wIdx++), set0, 21, 7, brickInfo);
             }
 
-            // Set 0 Binding 22: OpenVKL 3D Atmospheric Density Volume Sampler
-            if (hasVkl3d) {
+            // Set 0 Binding 22: OpenVKL 3D Atmospheric Density Volume Sampler (always bound via 1x1x1 dummy fallback
+            // so VUID-vkCmdDispatch-None-08114 is satisfied even if OpenVKL native CPU device is unavailable!)
+            MemorySegment bindVklView = hasVkl3d ? vklView : vklDummy3dView;
+            MemorySegment bindVklSamp = hasVkl3d ? vklSamp : (!moonSampler.equals(MemorySegment.NULL) ? moonSampler : skySampler);
+            if (bindVklView != null && !bindVklView.equals(MemorySegment.NULL)
+                    && bindVklSamp != null && !bindVklSamp.equals(MemorySegment.NULL)) {
                 MemorySegment iiVkl = VkDescriptorImageInfo.asSlice(imgInfos, iIdx++);
-                VkDescriptorImageInfo.sampler(iiVkl, vklSamp);
-                VkDescriptorImageInfo.imageView(iiVkl, vklView);
+                VkDescriptorImageInfo.sampler(iiVkl, bindVklSamp);
+                VkDescriptorImageInfo.imageView(iiVkl, bindVklView);
                 VkDescriptorImageInfo.imageLayout(iiVkl, 5 /* SHADER_READ_ONLY */);
                 writeImg(VkWriteDescriptorSet.asSlice(writes, wIdx++), set0, 22, 1, iiVkl);
             }
@@ -4149,6 +4235,18 @@ public final class ShaderSystem {
         if (!sunShadowDummySampler.equals(MemorySegment.NULL)) {
             Vulkan.vkDestroySampler(device, sunShadowDummySampler, vkAlloc);
             sunShadowDummySampler = MemorySegment.NULL;
+        }
+        if (!vklDummy3dView.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroyImageView(device, vklDummy3dView, vkAlloc);
+            vklDummy3dView = MemorySegment.NULL;
+        }
+        if (!vklDummy3dImage.equals(MemorySegment.NULL)) {
+            Vulkan.vkDestroyImage(device, vklDummy3dImage, vkAlloc);
+            vklDummy3dImage = MemorySegment.NULL;
+        }
+        if (!vklDummy3dMemory.equals(MemorySegment.NULL)) {
+            Vulkan.vkFreeMemory(device, vklDummy3dMemory, vkAlloc);
+            vklDummy3dMemory = MemorySegment.NULL;
         }
         if (irradianceBrickCacheCarrier != null) { irradianceBrickCacheCarrier.close(); irradianceBrickCacheCarrier = null; }
         if (imgHwrtDepth != null) {

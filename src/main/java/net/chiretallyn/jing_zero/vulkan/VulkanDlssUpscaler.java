@@ -1344,12 +1344,54 @@ public final class VulkanDlssUpscaler {
 
     public synchronized void destroy() {
         if (slInitialized) {
+            if (vulkanBound) {
+                try (Arena arena = Arena.ofConfined()) {
+                    MemorySegment vp = sl_ViewportHandle.allocate(arena);
+                    vp.fill((byte) 0);
+                    initBaseStructure(sl_ViewportHandle.base(vp), 0x171b6435, 0x9b3c, 0x4fc8, UUID_VIEWPORT, 1L);
+                    if (deepDvcLoaded) {
+                        try {
+                            DLSS.slFreeResources(DLSS.SL_FEATURE_DEEPDVC(), vp);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (dlssLoaded) {
+                        try {
+                            DLSS.slFreeResources(DLSS.SL_FEATURE_DLSS(), vp);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (dlssRrLoaded) {
+                        try {
+                            DLSS.slFreeResources(DLSS.SL_FEATURE_DLSS_RR(), vp);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (dlssGLoaded) {
+                        try {
+                            DLSS.slFreeResources(DLSS.SL_FEATURE_DLSS_G(), vp);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    if (nisLoaded) {
+                        try {
+                            DLSS.slFreeResources(DLSS.SL_FEATURE_NIS(), vp);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
             try {
                 DLSS.slShutdown();
             } catch (Throwable ignored) {
             }
             slInitialized = false;
         }
+        activeOutW = 0;
+        activeOutH = 0;
+        activeFrameTokenAddr = 0L;
+        activeFrameTokenId = -1;
         dlssSupported = false;
         dlssLoaded = false;
         dlssRrSupported = false;

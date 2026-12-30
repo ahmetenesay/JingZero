@@ -121,6 +121,7 @@ public final class VulkanGraphicsPipeline {
     private MemorySegment meshletPrimArenaMapped = MemorySegment.NULL;
     private int meshletArenaGeneration = 1;
     private final int[] boundHizViewGen = new int[MESHLET_FRAME_SLOTS];
+    private final long[] meshletSetBoundFrame = {-1L, -1L, -1L, -1L};
     private boolean meshletBuffersAllocated = false;
     private int queuedMeshletCount = 0;
     private int queuedScratchVertCount = 0;
@@ -2790,6 +2791,7 @@ public final class VulkanGraphicsPipeline {
                             : arena.allocateFrom(ValueLayout.JAVA_LONG, activeSet.address()));
                     VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 0, meshletPipelineLayout.address(), 0,
                             bindPbr ? 3 : (bindTex ? 2 : 1), pSets.address(), 0, 0L);
+                    meshletSetBoundFrame[slot] = ctx.getSubmittedFrameCounter();
                     VulkanFastCmd.cmdPushConstants(cmdAddr, meshletPipelineLayout.address(), MESHLET_STAGE_BITS, 0, 164, push.address());
                     dispatchMeshTasks(cmd, (queuedMeshletCount + 31) >>> 5, 1, 1);
                     drewMeshlets = true;
@@ -2985,6 +2987,7 @@ public final class VulkanGraphicsPipeline {
                         : arena.allocateFrom(ValueLayout.JAVA_LONG, activeSet.address()));
                 VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 0, meshletPipelineLayout.address(), 0,
                         bindPbr ? 3 : (bindTex ? 2 : 1), pSets.address(), 0, 0L);
+                meshletSetBoundFrame[slot] = ctx.getSubmittedFrameCounter();
                 VulkanFastCmd.cmdPushConstants(cmdAddr, meshletPipelineLayout.address(), MESHLET_STAGE_BITS, 0, 164, push.address());
                 dispatchMeshTasks(cmd, (queuedMeshletCount + 31) >>> 5, 1, 1);
             } finally {
@@ -3117,6 +3120,7 @@ public final class VulkanGraphicsPipeline {
             gbufSampler = MemorySegment.NULL;
         }
         java.util.Arrays.fill(boundHizViewGen, -1);
+        java.util.Arrays.fill(meshletSetBoundFrame, -1L);
         hasPrevMeshletCamera = false;
         destroyMeshletPipelineAndModules(vkAlloc);
         if (!meshletDescriptorPool.equals(MemorySegment.NULL)) {
@@ -3443,6 +3447,11 @@ public final class VulkanGraphicsPipeline {
     private void syncMeshletHiZDescriptor(int slot, Arena arena) {
         MemorySegment activeSet = meshletDescriptorSets[slot];
         if (activeSet.equals(MemorySegment.NULL) || gbufSampler.equals(MemorySegment.NULL)) return;
+        // CRITICAL (VUID-vkCmdBindPipeline-commandBuffer-recording): NEVER update meshletDescriptorSets[slot]
+        // after it was already bound to the current frame's command buffer (e.g. G-Buffer pass -> Hi-Z downsample
+        // -> Sun Shadow pass in the same cmd). Defer descriptor update to the next frame's fresh command buffer!
+        long curFrame = VulkanContext.getInstance().getSubmittedFrameCounter();
+        if (meshletSetBoundFrame[slot] == curFrame) return;
         var hiz = VulkanHiZPyramid.getInstance();
         int targetGen = hiz.isPopulated() ? hiz.getViewGeneration() : -2;
         if (targetGen == boundHizViewGen[slot]) return;
@@ -3674,6 +3683,7 @@ public final class VulkanGraphicsPipeline {
                     : arena.allocateFrom(ValueLayout.JAVA_LONG, descriptorSet.address())));
             VulkanFastCmd.cmdBindDescriptorSets(cmdAddr, 0, activeLayout.address(), 0,
                     useFwdLayout ? 4 : (bindPbr ? 3 : (bindTex ? 2 : 1)), pSets.address(), 0, 0L);
+            meshletSetBoundFrame[slot] = VulkanContext.getInstance().getSubmittedFrameCounter();
             if (pushConstants164 != null && !pushConstants164.equals(MemorySegment.NULL)) {
                 VulkanFastCmd.cmdPushConstants(cmdAddr, activeLayout.address(), MESHLET_STAGE_BITS, 0, 164, pushConstants164.address());
             }
