@@ -576,10 +576,17 @@ public final class VulkanDlssUpscaler {
         }
         // Verified via SlProbe6: eUseManualHooking keeps VkInstance/VkDevice as real unwrapped driver handles
         // (zero 0xC0000005 crash in Vulkan.vkCreateWin32SurfaceKHR), slSetVulkanInfo=0, DLSS-SR=0, DeepDVC=0.
-        sl_Preferences.flags(pref,
-                (long) DLSS.sl_PreferenceFlags_eUseManualHooking()
-                        | (long) DLSS.sl_PreferenceFlags_eDisableDebugText()
-                        | (long) DLSS.sl_PreferenceFlags_eUseFrameBasedResourceTagging());
+        boolean showWatermark = true;
+        try {
+            showWatermark = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance().streamlineWatermark;
+        } catch (Throwable ignored) {
+        }
+        long slFlags = (long) DLSS.sl_PreferenceFlags_eUseManualHooking()
+                | (long) DLSS.sl_PreferenceFlags_eUseFrameBasedResourceTagging();
+        if (!showWatermark) {
+            slFlags |= DLSS.sl_PreferenceFlags_eDisableDebugText();
+        }
+        sl_Preferences.flags(pref, slFlags);
         MemorySegment features = arena.allocateFrom(ValueLayout.JAVA_INT,
                 DLSS.SL_FEATURE_DLSS(),
                 DLSS.SL_FEATURE_DLSS_RR(),

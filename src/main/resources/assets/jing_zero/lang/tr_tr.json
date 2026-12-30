@@ -973,5 +973,7 @@
   "jz.security.desc.max_nbt_nodes": "Bellek tüketimi (OOM) paket saldırılarına karşı izin verilen azami NBT düğüm adedi.",
   "jz.security.opt.clear_whitelist": "Güvenilen SHA-256 Listesini Temizle",
   "jz.security.saved_feedback": "Güvenlik ayarları jing_zero.xml içine kaydedildi.",
-  "jz.security.whitelist_cleared": "Güvenilen SHA-256 izin listesi temizlendi."
+  "jz.security.whitelist_cleared": "Güvenilen SHA-256 izin listesi temizlendi.",
+  "jz.video.opt.streamline_watermark": "DLSS / Streamline Filigranı",
+  "jz.video.opt.streamline_watermark.desc": "NVIDIA Streamline / DLSS SDK ekran filigranını ve hata ayıklama durum metnini açar veya kapatır. (Değişiklik için yeniden başlatma gerekir)"
 }

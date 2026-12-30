@@ -160,9 +160,18 @@ public final class TbbTaskArena implements AutoCloseable {
                 obs = new TbbObserver(
                         handle,
                         isWorker -> {
-                            // Re-pin/re-prioritize TBB worker threads AND ensure external callers entering
-                            // RENDER_ARENA get soft P-core focus (never hijack external callers onto E-core EcoQoS!).
-                            if (isWorker || role == CpuThreadScheduler.ThreadRole.RENDER_GRAPHICS) {
+                            // Keep pooled TBB workers strictly out of MMCSS / TIME_CRITICAL:
+                            // external Render Thread callers entering RENDER_ARENA get RENDER_GRAPHICS,
+                            // while native TBB workers entering COMPUTE/BACKGROUND/RENDER arenas run at
+                            // HighQoS + WIN_PRIO_LOWEST (-2) across all cores (100% throughput, 0 OS freeze!).
+                            if (isWorker) {
+                                if (role == CpuThreadScheduler.ThreadRole.RENDER_GRAPHICS
+                                        || role == CpuThreadScheduler.ThreadRole.COMPUTE_PARALLEL) {
+                                    CpuThreadScheduler.applyTbbWorkerMaxThroughputYieldingRole();
+                                } else {
+                                    CpuThreadScheduler.applyRoleToCurrentThread(role);
+                                }
+                            } else if (role == CpuThreadScheduler.ThreadRole.RENDER_GRAPHICS) {
                                 CpuThreadScheduler.applyRoleToCurrentThread(role);
                             }
                         },

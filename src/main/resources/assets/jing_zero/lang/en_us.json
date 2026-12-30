@@ -973,5 +973,7 @@
   "jz.security.desc.max_nbt_nodes": "Maximum total NBT node count allowed per packet to prevent OOM floods.",
   "jz.security.opt.clear_whitelist": "Clear Trusted SHA-256 Allowlist",
   "jz.security.saved_feedback": "Security settings saved to jing_zero.xml.",
-  "jz.security.whitelist_cleared": "Trusted SHA-256 allowlist cleared."
+  "jz.security.whitelist_cleared": "Trusted SHA-256 allowlist cleared.",
+  "jz.video.opt.streamline_watermark": "DLSS / Streamline Watermark",
+  "jz.video.opt.streamline_watermark.desc": "Toggles the NVIDIA Streamline / DLSS SDK on-screen watermark and debug overlay text. (Requires restart)"
 }

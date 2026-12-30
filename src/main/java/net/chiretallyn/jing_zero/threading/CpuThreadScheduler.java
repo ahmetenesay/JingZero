@@ -427,14 +427,14 @@ public final class CpuThreadScheduler {
                 }
             }
 
-            // 3. Safe OS thread priority: RENDER_GRAPHICS (+1) ALWAYS outranks AUDIO_REALTIME (0) and
-            //    COMPUTE_PARALLEL (-1, HighQoS) so heavy background DH/chunk/BEPU bursts use ALL P+E cores
-            //    at full clock while yielding instantaneously whenever Render/Vulkan/GPU-feed wakes up!
+            // 3. Safe OS thread priority: RENDER_GRAPHICS (+1) ALWAYS outranks AUDIO_REALTIME (0),
+            //    user browser tabs (-1), and COMPUTE_PARALLEL (-2, HighQoS) so heavy background DH/chunk/BEPU
+            //    bursts use ALL P+E cores at full clock while yielding instantaneously to OS/Browser/Render!
             if (MH_SET_THREAD_PRIORITY != null) {
                 int prio = switch (role) {
                     case RENDER_GRAPHICS -> THREAD_PRIORITY_ABOVE_NORMAL;
                     case AUDIO_REALTIME -> THREAD_PRIORITY_NORMAL;
-                    case COMPUTE_PARALLEL, BACKGROUND_WORKER, IO_LOW_POWER -> THREAD_PRIORITY_BELOW_NORMAL;
+                    case COMPUTE_PARALLEL, BACKGROUND_WORKER, IO_LOW_POWER -> WIN_PRIO_LOWEST;
                     case SERVER_TICK_ADAPTIVE -> net.chiretallyn.jing_zero.server.tick.AdaptiveTickPriorityGovernor
                             .getInstance().getCurrentWorkerWindowsPriority();
                 };
@@ -449,17 +449,24 @@ public final class CpuThreadScheduler {
                 }
             }
 
-            // 4. Windows MMCSS ("Games" / "Pro Audio") for Render & Audio real-time scheduling (register once/thread)
-            if (role == ThreadRole.RENDER_GRAPHICS && !st.mmcssGames) {
-                boolean ok = net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.getInstance()
-                        .registerWindowsMmcssThread("Games");
-                if (ok) st.mmcssGames = true;
-                anyApplied |= ok;
-            } else if (role == ThreadRole.AUDIO_REALTIME && !st.mmcssAudio) {
-                boolean ok = net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.getInstance()
-                        .registerWindowsMmcssThread("Pro Audio");
-                if (ok) st.mmcssAudio = true;
-                anyApplied |= ok;
+            // 4. Windows MMCSS ("Games" / "Pro Audio"): NEVER register on pooled TBB worker threads!
+            //    AvSetMmThreadCharacteristicsW("Games") permanently locks the OS thread at os_prio=15
+            //    (THREAD_PRIORITY_TIME_CRITICAL), which freezes Windows/Browser/Task Manager when TBB
+            //    workers later migrate into COMPUTE_ARENA and saturate all cores!
+            String curThreadName = Thread.currentThread().getName();
+            boolean isPooledTbbWorker = (curThreadName != null && curThreadName.startsWith("JingZero-TbbWorker-"));
+            if (!isPooledTbbWorker) {
+                if (role == ThreadRole.RENDER_GRAPHICS && !st.mmcssGames) {
+                    boolean ok = net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.getInstance()
+                            .registerWindowsMmcssThread("Games");
+                    if (ok) st.mmcssGames = true;
+                    anyApplied |= ok;
+                } else if (role == ThreadRole.AUDIO_REALTIME && !st.mmcssAudio) {
+                    boolean ok = net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.getInstance()
+                            .registerWindowsMmcssThread("Pro Audio");
+                    if (ok) st.mmcssAudio = true;
+                    anyApplied |= ok;
+                }
             }
             return anyApplied;
         } catch (Throwable t) {

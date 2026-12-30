@@ -547,6 +547,11 @@ public class JZVideoSettingsScreen extends Screen {
                                     cfg.deepDvcSaturationBoost = v.floatValue();
                                     cfg.applyToEngine();
                                 }),
+                        switchOpt(x, w, "streamline_watermark", cfg.streamlineWatermark,
+                                val -> {
+                                    cfg.streamlineWatermark = val;
+                                    cfg.applyToEngine();
+                                }),
                         dropdownOpt(x, w, "xess_model", trOptions("jz.video.val.xessnet", 3),
                                 Math.max(0, Math.min(2, cfg.xessNetworkModel)),
                                 idx -> {

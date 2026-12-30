@@ -95,7 +95,7 @@ public final class DistantHorizonsEngine {
     // High-throughput pipelined TBB batches (safe at BELOW_NORMAL priority via TbbParallel global observer ->
     // keeps all cores flat at ~100% throughput & loads 4x more DH tiles/min with ZERO Render-Thread starvation!)
     private static final long PROGRESSIVE_SAMPLE_BUDGET_NANOS = 80_000_000L; // 80 ms/slice smooth high-throughput pipelining
-    private static final int PROGRESSIVE_MAX_NEW_TILES_PER_PASS = 128;
+    private static final int PROGRESSIVE_MAX_NEW_TILES_PER_PASS = 256;
 
     private final DhWorldSampler worldSampler = new DhWorldSampler();
     private final ConcurrentHashMap<Integer, ResolvedMat> matCache = new ConcurrentHashMap<>();
@@ -1511,6 +1511,11 @@ public final class DistantHorizonsEngine {
 
                     float x0 = wx0 - originX;
                     float x1 = wx1 - originX;
+                    // Continuous world-space UVs (eliminates per-cell repeating half-tile UV stamping!)
+                    float u0 = wx0 * 0.25f;
+                    float u1 = wx1 * 0.25f;
+                    float v0 = wz0 * 0.25f;
+                    float v1 = wz1 * 0.25f;
                     float uRep = (x1 - x0) * 0.25f;
 
                     boolean hasWater = (cf & DhWorldSampler.FLAG_HAS_WATER) != 0 && !Float.isNaN(tile.cellWaterY()[idx]);
@@ -1519,7 +1524,7 @@ public final class DistantHorizonsEngine {
                     if (hasWater) {
                         ResolvedMat m = resolveMaterial(tile.cellFluidId()[idx], true, false, textureMode);
                         float wy = tile.cellWaterY()[idx];
-                        wat.appendQuad(x0, wy, z0, 0f, 0f, x1, wy, z0, uRep, 0f, x1, wy, z1, uRep, vRep, x0, wy, z1, 0f, vRep,
+                        wat.appendQuad(x0, wy, z0, u0, v0, x1, wy, z0, u1, v0, x1, wy, z1, u1, v1, x0, wy, z1, u0, v1,
                                 0f, 1f, 0f, DhWorldSampler.argbToPackedRgba8(tile.cellWaterRgba()[idx]),
                                 fullDayLight, m.slice(), m.phys(), m.flags());
                         continue;
@@ -1527,7 +1532,7 @@ public final class DistantHorizonsEngine {
                     if (hasLava) {
                         ResolvedMat m = resolveMaterial(tile.cellFluidId()[idx], false, true, textureMode);
                         float ly = tile.cellWaterY()[idx];
-                        op.appendQuad(x0, ly, z0, 0f, 0f, x1, ly, z0, uRep, 0f, x1, ly, z1, uRep, vRep, x0, ly, z1, 0f, vRep,
+                        op.appendQuad(x0, ly, z0, u0, v0, x1, ly, z0, u1, v0, x1, ly, z1, u1, v1, x0, ly, z1, u0, v1,
                                 0f, 1f, 0f, DhWorldSampler.argbToPackedRgba8(tile.cellWaterRgba()[idx]),
                                 fullLavaLight, m.slice(), m.phys(), m.flags());
                         continue;
@@ -1543,19 +1548,18 @@ public final class DistantHorizonsEngine {
                     boolean steepImmune = (cf & DhWorldSampler.FLAG_STEEP_IMMUNE) != 0;
                     boolean steepCliff = !steepImmune && avgNy < (isSnowy ? 0.50f : 0.68f);
 
-                    ResolvedMat m = steepCliff
-                            ? cliffMat
-                            : resolveMaterial(tile.cellSolidId()[idx], false, false, textureMode);
+                    ResolvedMat surfaceMat = resolveMaterial(tile.cellSolidId()[idx], false, false, textureMode);
+                    ResolvedMat m = steepCliff ? cliffMat : surfaceMat;
                     int col = steepCliff
                             ? cliffRgba
                             : DhWorldSampler.argbToPackedRgba8(tile.cellColorRgba()[idx]);
 
                     int baseV = op.vCount;
                     op.ensureVerts(4, 6);
-                    op.putVert(baseV, x0, y00, z0, 0f, 0f, vNx[c00], vNy[c00], vNz[c00], col, fullDayLight, m.slice(), m.phys(), m.flags());
-                    op.putVert(baseV + 1, x1, y10, z0, uRep, 0f, vNx[c10], vNy[c10], vNz[c10], col, fullDayLight, m.slice(), m.phys(), m.flags());
-                    op.putVert(baseV + 2, x1, y11, z1, uRep, vRep, vNx[c11], vNy[c11], vNz[c11], col, fullDayLight, m.slice(), m.phys(), m.flags());
-                    op.putVert(baseV + 3, x0, y01, z1, 0f, vRep, vNx[c01], vNy[c01], vNz[c01], col, fullDayLight, m.slice(), m.phys(), m.flags());
+                    op.putVert(baseV, x0, y00, z0, u0, v0, vNx[c00], vNy[c00], vNz[c00], col, fullDayLight, m.slice(), m.phys(), m.flags());
+                    op.putVert(baseV + 1, x1, y10, z0, u1, v0, vNx[c10], vNy[c10], vNz[c10], col, fullDayLight, m.slice(), m.phys(), m.flags());
+                    op.putVert(baseV + 2, x1, y11, z1, u1, v1, vNx[c11], vNy[c11], vNz[c11], col, fullDayLight, m.slice(), m.phys(), m.flags());
+                    op.putVert(baseV + 3, x0, y01, z1, u0, v1, vNx[c01], vNy[c01], vNz[c01], col, fullDayLight, m.slice(), m.phys(), m.flags());
                     op.idx[op.iCount++] = baseV;
                     op.idx[op.iCount++] = baseV + 3;
                     op.idx[op.iCount++] = baseV + 2;
@@ -1565,22 +1569,27 @@ public final class DistantHorizonsEngine {
                     op.vCount += 4;
 
                     // Non-voxel smooth-shaded organic trees & pitched-roof structure silhouettes on real terrain!
-                    if (!ctx.isFlat() && !ctx.isNether() && !ctx.isEnd() && (op.iCount / 6) < (maxQuadsBudget - 64)) {
+                    // Strictly skip steep cliffs (avgNy <= 0.72) so stone-textured cones NEVER grow on rock walls,
+                    // always use real surfaceMat (leaf) instead of cliffMat, and space trees organically with cell step!
+                    if (!ctx.isFlat() && !ctx.isNether() && !ctx.isEnd() && !steepCliff && avgNy > 0.72f
+                            && (op.iCount / 6) < (maxQuadsBudget - 64)) {
                         int canopyH = tile.cellCanopy()[idx] & 0xFF;
-                        if (canopyH >= 3 && nodeSize <= 256) {
+                        int cellHash = DhWorldSampler.hashXZ(wcx, wcz);
+                        int treeDensityMask = (step <= 2.5f) ? 7 : ((step <= 5.0f) ? 3 : 1);
+                        if (canopyH >= 3 && nodeSize <= 256 && (cellHash & treeDensityMask) == 0) {
                             float groundY = 0.25f * (y00 + y10 + y01 + y11);
-                            float cxTree = 0.5f * (x0 + x1);
-                            float czTree = 0.5f * (z0 + z1);
-                            int cellHash = DhWorldSampler.hashXZ(wcx, wcz);
-                            // Place smooth multi-faceted tapered conical foliage crowns + slender trunk
-                            float crownRadius = Math.max(1.8f, Math.min(step * 0.72f, 2.2f + (canopyH * 0.28f)));
+                            float jitterX = (((cellHash >>> 4) & 7) - 3.5f) * (step * 0.08f);
+                            float jitterZ = (((cellHash >>> 8) & 7) - 3.5f) * (step * 0.08f);
+                            float cxTree = 0.5f * (x0 + x1) + jitterX;
+                            float czTree = 0.5f * (z0 + z1) + jitterZ;
+                            float crownRadius = Math.max(1.8f, Math.min(Math.max(3.6f, step * 0.72f), 2.2f + (canopyH * 0.28f)));
                             float crownHeight = Math.max(3.0f, canopyH * 1.15f);
                             float trunkTop = groundY + Math.max(1.4f, crownHeight * 0.32f);
                             int gShift = Math.max(0x42, Math.min(0x6E, 0x56 + ((cellHash & 0x1F) - 16)));
                             int leafTint = DhWorldSampler.argbToPackedRgba8(0xFF2E0024 | (gShift << 8));
                             int trunkTint = DhWorldSampler.argbToPackedRgba8(0xFF5A3E28);
                             appendSmoothTreeSilhouette(op, cxTree, groundY, czTree, trunkTop, crownRadius, crownHeight,
-                                    leafTint, trunkTint, fullDayLight, m.slice(), m.phys(), m.flags());
+                                    leafTint, trunkTint, fullDayLight, surfaceMat.slice(), surfaceMat.phys(), surfaceMat.flags());
                         } else if (!hasWater && !hasLava && !isSnowy && nodeSize <= 128 && avgNy > 0.88f) {
                             // Deterministic rural village/structure cottage silhouette on flat habitable plains/meadows
                             int structHash = DhWorldSampler.hashXZ(wcx >> 4, wcz >> 4);

@@ -142,6 +142,7 @@ public final class JZVideoConfig {
     public boolean deepDvcEnabled = false;  // SL_FEATURE_DEEPDVC (NVIDIA DeepDVC AI Renk Canlılığı)
     public float deepDvcIntensity = 0.50f;  // 0.0 .. 1.0
     public float deepDvcSaturationBoost = 0.25f; // 0.0 .. 1.0
+    public boolean streamlineWatermark = true; // Streamline / DLSS SDK ekran filigranı & bilgi metni (Yeniden başlatma gerekir)
     public int xessNetworkModel = 0;        // 0=KPSS (Standart), 1=SPLAT, 2=Model 3
     public float xessResponsiveMaskMax = 0.85f; // 0.10 .. 1.00 (XeSS Reactive Mask agresifliği)
 
@@ -374,6 +375,7 @@ public final class JZVideoConfig {
             deepDvcEnabled = parseBool(p.getProperty("deepDvcEnabled"), deepDvcEnabled);
             deepDvcIntensity = clampFloat(p.getProperty("deepDvcIntensity"), 0.0f, 1.0f, deepDvcIntensity);
             deepDvcSaturationBoost = clampFloat(p.getProperty("deepDvcSaturationBoost"), 0.0f, 1.0f, deepDvcSaturationBoost);
+            streamlineWatermark = parseBool(p.getProperty("streamlineWatermark"), streamlineWatermark);
             xessNetworkModel = clampInt(p.getProperty("xessNetworkModel"), 0, 5, xessNetworkModel);
             xessResponsiveMaskMax = clampFloat(p.getProperty("xessResponsiveMaskMax"), 0.10f, 1.0f, xessResponsiveMaskMax);
 
@@ -814,6 +816,7 @@ public final class JZVideoConfig {
         p.setProperty("deepDvcEnabled", Boolean.toString(deepDvcEnabled));
         p.setProperty("deepDvcIntensity", Float.toString(deepDvcIntensity));
         p.setProperty("deepDvcSaturationBoost", Float.toString(deepDvcSaturationBoost));
+        p.setProperty("streamlineWatermark", Boolean.toString(streamlineWatermark));
         p.setProperty("xessNetworkModel", Integer.toString(xessNetworkModel));
         p.setProperty("xessResponsiveMaskMax", Float.toString(xessResponsiveMaskMax));
 

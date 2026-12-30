@@ -118,6 +118,7 @@
     <denoiserDevice>0</denoiserDevice>
     <upscalingMode>6</upscalingMode>
     <giEnabled>true</giEnabled>
+      <streamlineWatermark>true</streamlineWatermark>
     <qualityImprovementMode>0</qualityImprovementMode>
     <chunkSupercompressionEnabled>true</chunkSupercompressionEnabled>
     <dhLodGeometryMode>0</dhLodGeometryMode>
