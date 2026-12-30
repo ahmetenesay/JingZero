@@ -1150,7 +1150,8 @@ public final class VulkanContext {
                 }
             }
 
-            boolean hasRT = supportedExts.contains("VK_KHR_acceleration_structure")
+            boolean hasRT = !Boolean.getBoolean("jz.forceDisableHwRt")
+                    && supportedExts.contains("VK_KHR_acceleration_structure")
                     && supportedExts.contains("VK_KHR_ray_tracing_pipeline")
                     && supportedExts.contains("VK_KHR_deferred_host_operations");
             this.rayTracingEnabled = hasRT;

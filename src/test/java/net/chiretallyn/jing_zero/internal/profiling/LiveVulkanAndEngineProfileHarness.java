@@ -48,6 +48,8 @@ public final class LiveVulkanAndEngineProfileHarness {
         JZMemoryEngine.init();
         if ("vulkan".equalsIgnoreCase(mode)) {
             runLiveVulkanValidation(frames);
+        } else if ("modes".equalsIgnoreCase(mode)) {
+            runLiveShaderModesValidation(frames);
         } else if ("cpu".equalsIgnoreCase(mode)) {
             runCpuProfileWorkload(frames);
         } else if ("all".equalsIgnoreCase(mode)) {
@@ -55,6 +57,164 @@ public final class LiveVulkanAndEngineProfileHarness {
             runCpuProfileWorkload(frames);
         } else {
             throw new IllegalArgumentException("Unknown mode: " + mode);
+        }
+    }
+
+    /**
+     * Exercises REAL GPU command-buffer recording &amp; execution across Mode 1 (Compute PT + Hybrid G-Buffer +
+     * Sun Shadow Map + Fluid NS + A-SVGF Denoiser + Composite), Mode 2 (Fast Meshlet Rasterization + Set 3 Sun Shadow),
+     * runtime mode switching (1 -&gt; 2 -&gt; 1 -&gt; 0), and ShaderSystem resize under live Vulkan 1.4 Core + SyncVal.
+     * Supports {@code -Djz.forceDisableHwRt=true} to validate the Non-RT GPU {@code initComputePtOnlySubsystem} path!
+     */
+    private static void runLiveShaderModesValidation(int frames) {
+        boolean forceNonRt = Boolean.getBoolean("jz.forceDisableHwRt");
+        System.out.println("[LiveHarness-Modes] Starting live Mode 1/2/switch/resize validation (frames=" + frames
+                + ", forceNonRt=" + forceNonRt + ")...");
+        boolean glfwInit = PanamaGlfwBridge.glfwInit();
+        if (!glfwInit) {
+            throw new IllegalStateException("glfwInit failed");
+        }
+        long win = 0L;
+        try {
+            PanamaGlfwBridge.glfwDefaultWindowHints();
+            PanamaGlfwBridge.glfwWindowHint(GLFW.GLFW_CLIENT_API(), GLFW.GLFW_NO_API());
+            PanamaGlfwBridge.glfwWindowHint(GLFW.GLFW_VISIBLE(), 0);
+            win = PanamaGlfwBridge.glfwCreateWindow(1280, 720, "JingZero-ModesValidation", 0L, 0L);
+            if (win == 0L) {
+                throw new IllegalStateException("glfwCreateWindow failed");
+            }
+
+            VulkanContext ctx = VulkanContext.getInstance();
+            ctx.init(win, 1280, 720);
+
+            var ss = net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance();
+            var gPipe = VulkanGraphicsPipeline.getInstance();
+            System.out.println("[LiveHarness-Modes] GPU=" + ctx.getPhysicalDeviceInfo().name()
+                    + " | HWRT=" + ctx.isHardwareRayTracingSupported()
+                    + " | rtReady=" + ss.isRtReady()
+                    + " | computePtReady=" + ss.isComputePtReady()
+                    + " | meshletReady=" + gPipe.isMeshletPipelineReady()
+                    + " | hybridGbufReady=" + gPipe.isHybridMeshletGbufferPipelineReady());
+
+            if (!ss.isComputePtReady()) {
+                throw new IllegalStateException("Compute PT pipeline failed to initialize (forceNonRt=" + forceNonRt + ")");
+            }
+
+            // Build a real 3D synthetic terrain floor mesh (64 quads at y=-2, z=-14..-6)
+            int quadCount = 64;
+            int vertCount = quadCount * 4;
+            int idxCount = quadCount * 6;
+            float[] viewProj = {
+                    1.0f, 0f, 0f, 0f,
+                    0f, 1.7777f, 0f, 0f,
+                    0f, 0f, -1.0001f, -1.0f,
+                    0f, 0f, -0.1f, 0f
+            };
+            try (Arena meshArena = TbbArena.ofConfined()) {
+                MemorySegment verts = meshArena.allocate((long) vertCount * 36L, 16L);
+                MemorySegment idxs = meshArena.allocate((long) idxCount * 4L, 16L);
+                for (int q = 0; q < quadCount; q++) {
+                    float bx = (q & 7) - 4.0f;
+                    float bz = -6.0f - (q >> 3);
+                    float by = -2.0f;
+                    float[][] corners = {
+                            {bx, by, bz, 0f, 0f},
+                            {bx + 1f, by, bz, 1f, 0f},
+                            {bx + 1f, by, bz - 1f, 1f, 1f},
+                            {bx, by, bz - 1f, 0f, 1f}
+                    };
+                    for (int v = 0; v < 4; v++) {
+                        long o = (long) (q * 4 + v) * 36L;
+                        verts.set(ValueLayout.JAVA_FLOAT, o, corners[v][0]);
+                        verts.set(ValueLayout.JAVA_FLOAT, o + 4L, corners[v][1]);
+                        verts.set(ValueLayout.JAVA_FLOAT, o + 8L, corners[v][2]);
+                        verts.set(ValueLayout.JAVA_FLOAT, o + 12L, 0.45f);
+                        verts.set(ValueLayout.JAVA_FLOAT, o + 16L, 0.78f);
+                        verts.set(ValueLayout.JAVA_FLOAT, o + 20L, 0.35f);
+                        verts.set(ValueLayout.JAVA_FLOAT, o + 24L, 1.0f);
+                        verts.set(ValueLayout.JAVA_FLOAT, o + 28L, corners[v][3]);
+                        verts.set(ValueLayout.JAVA_FLOAT, o + 32L, corners[v][4]);
+                    }
+                    long io = (long) q * 24L;
+                    int b = q * 4;
+                    idxs.set(ValueLayout.JAVA_INT, io, b);
+                    idxs.set(ValueLayout.JAVA_INT, io + 4L, b + 1);
+                    idxs.set(ValueLayout.JAVA_INT, io + 8L, b + 2);
+                    idxs.set(ValueLayout.JAVA_INT, io + 12L, b + 2);
+                    idxs.set(ValueLayout.JAVA_INT, io + 16L, b + 3);
+                    idxs.set(ValueLayout.JAVA_INT, io + 20L, b);
+                }
+
+                // Phase A: Mode 1 (Compute Path Tracing) -> exercises Hybrid G-Buffer + Sun Shadow + Fluid NS + 01_compute_pathtrace + Denoiser + Composite
+                ss.setShaderCategory(1);
+                ctx.setUserRayTracingEnabled(false);
+                int mode1Frames = 0;
+                int mode1PtProduced = 0;
+                for (int f = 0; f < Math.max(4, frames / 3); f++) {
+                    int imgIdx = ctx.beginFrame();
+                    if (imgIdx >= 0) {
+                        gPipe.queueTerrainMeshlets(verts, vertCount, idxs, idxCount, viewProj, 0, 0f, 0f, 0f);
+                        VulkanDrawBridge.getInstance().recordSkiaTexturedQuad(0, 10f, 10f, 200f, 100f, 1280, 720);
+                        ctx.endFrame(imgIdx);
+                        mode1Frames++;
+                        if (gPipe.isHybridGbufferPopulatedThisFrame()) {
+                            mode1PtProduced++;
+                        }
+                    }
+                }
+                System.out.println("[LiveHarness-Modes] Phase A (Mode 1 Compute PT): frames=" + mode1Frames
+                        + ", gbufPopulated=" + mode1PtProduced);
+
+                // Phase B: Mode 2 (Fast Meshlet Rasterization) -> exercises Sun Shadow Map + DrawBridge recordMeshletTerrainPass (09_terrain_meshlet_frag + Set 3)
+                ss.setShaderCategory(2);
+                ctx.setUserRayTracingEnabled(false);
+                int mode2Frames = 0;
+                for (int f = 0; f < Math.max(4, frames / 3); f++) {
+                    int imgIdx = ctx.beginFrame();
+                    if (imgIdx >= 0) {
+                        gPipe.queueTerrainMeshlets(verts, vertCount, idxs, idxCount, viewProj, 0, 0f, 0f, 0f);
+                        VulkanDrawBridge.getInstance().recordSkiaTexturedQuad(0, 10f, 10f, 200f, 100f, 1280, 720);
+                        ctx.endFrame(imgIdx);
+                        mode2Frames++;
+                    }
+                }
+                System.out.println("[LiveHarness-Modes] Phase B (Mode 2 Fast Rasterization): frames=" + mode2Frames);
+
+                // Phase C: Runtime Mode Switching (2 -> 1 -> 2 -> 1) + Resize (960x540 -> 1280x720)
+                ss.onResize(960, 540);
+                int[] switchSeq = {1, 2, 1, 2, 1};
+                int switchFrames = 0;
+                for (int cat : switchSeq) {
+                    ss.setShaderCategory(cat);
+                    int imgIdx = ctx.beginFrame();
+                    if (imgIdx >= 0) {
+                        gPipe.queueTerrainMeshlets(verts, vertCount, idxs, idxCount, viewProj, 0, 0f, 0f, 0f);
+                        VulkanDrawBridge.getInstance().recordSkiaTexturedQuad(0, 10f, 10f, 200f, 100f, 1280, 720);
+                        ctx.endFrame(imgIdx);
+                        switchFrames++;
+                    }
+                }
+                ss.onResize(1280, 720);
+                ss.setShaderCategory(1);
+                int finalIdx = ctx.beginFrame();
+                if (finalIdx >= 0) {
+                    gPipe.queueTerrainMeshlets(verts, vertCount, idxs, idxCount, viewProj, 0, 0f, 0f, 0f);
+                    ctx.endFrame(finalIdx);
+                    switchFrames++;
+                }
+                System.out.println("[LiveHarness-Modes] Phase C (Mode Switch + Resize): frames=" + switchFrames);
+            }
+
+            if (ctx.isDeviceLost()) {
+                throw new IllegalStateException("GPU Device Lost during Mode 1/2 validation!");
+            }
+            ctx.destroy();
+            System.out.println("[LiveHarness-Modes] Cleanly destroyed VulkanContext (forceNonRt=" + forceNonRt + ").");
+        } finally {
+            if (win != 0L) {
+                PanamaGlfwBridge.glfwDestroyWindow(win);
+            }
+            PanamaGlfwBridge.glfwTerminate();
         }
     }
 
