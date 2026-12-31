@@ -91,7 +91,9 @@ marks of the Licensor.
 ## 6. Third-Party Components
 
 Portions of this Software incorporate, port, or interface with third-party open-source libraries and proprietary vendor
-SDKs as detailed in `NOTICE.md`. Those components remain governed by their respective third-party licenses.
+SDKs as detailed in `NOTICE.md`. Those components remain governed by their respective third-party licenses. Nothing in
+this License restricts, supersedes, or diminishes any rights granted under those respective third-party licenses (such
+as LGPLv3, Apache-2.0, MIT, BSD, or zlib) with respect to those third-party components.
 
 ---
 

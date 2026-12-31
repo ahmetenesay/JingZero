@@ -93,6 +93,8 @@ full intellectual property rights over their components:
   Khronos Group Inc. Licensed under the Apache License 2.0.
 * **GLFW (`glfw`)** — Multi-Platform Window, Context & Input Library. Copyright (c) Marcus Geelnard & Camilla Löwy.
   Licensed under the zlib/libpng License.
+* **SDL3 (`sdl`)** — Simple DirectMedia Layer 3 for Gamepad Input & Force-Feedback Haptics. Copyright (c) Sam Lantinga
+  & SDL Contributors. Licensed under the zlib License.
 * **Skia (`skia`)** — 2D Graphics & UI Rendering Engine. Copyright (c) Google Inc. Licensed under the BSD 3-Clause
   License.
 
@@ -104,7 +106,16 @@ full intellectual property rights over their components:
 * **Zstandard (`zstd`)** — Fast Real-Time Compression Algorithm. Copyright (c) Meta Platforms, Inc. and affiliates.
   Licensed under the BSD 3-Clause License.
 
-### F. Ecosystem Disclaimers
+### F. Platform Security & External Runtime Dependencies
+
+* **Windows AMSI (`amsi`)** — Antimalware Scan Interface (`amsi.dll` dynamically loaded from `%SystemRoot%\System32`
+  on Windows via Project Panama FFM / C++20 JVMTI agent). Copyright (c) Microsoft Corporation. Governed by the
+  Microsoft Windows SDK License Terms.
+* **SQLite JDBC (`org.xerial:sqlite-jdbc`)** — Resolved externally via **Maven Central** at build/runtime (not vendored
+  or bundled in this repository). `sqlite-jdbc` is licensed under the Apache License 2.0; the underlying SQLite
+  database engine is in the Public Domain.
+
+### G. Ecosystem Disclaimers
 
 * **Minecraft** is a registered trademark of **Mojang AB / Microsoft Corporation**. JingZero is an independent project
   and is not affiliated with, endorsed by, or approved by Mojang Studios or Microsoft Corporation.

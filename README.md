@@ -7,8 +7,9 @@
 ### **BARE-METAL VULKAN 1.4 · HARDWARE RAY TRACING · ZERO-LWJGL · NATIVE HPC ENGINE**
 
 *A ground-up, full-stack architectural overhaul for Minecraft 1.20.1 (Forge) engineered on **Java 25 LTS**, **Project
-Panama (FFM API)**, and **18 native runtime subsystems** — spanning 16,596 Java source files, 29 Vulkan SPIR-V shaders,
-156 bytecode Mixins, a pure Java 25 SIMD port of BEPUphysics v2, and multi-vendor GPU/CPU hardware acceleration.*
+Panama (FFM API)**, and **18 native runtime subsystems** — spanning **16,493 source files (7,529,915 lines)** across
+16,460 Java files, 33 Vulkan SPIR-V shaders, 156 bytecode Mixins, a pure Java 25 SIMD port of BEPUphysics v2, and
+multi-vendor GPU/CPU hardware acceleration.*
 
 <br/>
 
@@ -16,13 +17,13 @@ Panama (FFM API)**, and **18 native runtime subsystems** — spanning 16,596 Jav
 [![Project Panama](https://img.shields.io/badge/Panama_FFM-Zero--JNI-007ACC?style=for-the-badge&logo=java&logoColor=white)](#2-core-runtime-java-25--project-panama-ffm)
 [![Vector API](https://img.shields.io/badge/SIMD-Java_Vector_API-FF6F00?style=for-the-badge)](#13-hybrid-cpu-hpc-memory--math-engines)
 [![Forge 1.20.1](https://img.shields.io/badge/Minecraft-1.20.1_Forge_47.4.10-5B8C2A?style=for-the-badge&logo=minecraft&logoColor=white)](#16-build-test-validation--profiling-guide)
-[![License: ARR](https://img.shields.io/badge/License-All_Rights_Reserved-B71C1C?style=for-the-badge)](#17-license--credits)
+[![License: JZ-SAL v1.1 & ARNEGAR](https://img.shields.io/badge/License-JZ--SAL_v1.1_%26_ARNEGAR-B71C1C?style=for-the-badge)](#17-license--credits)
 
 <br/>
 
 **`[ GRAPHICS, RAY TRACING & RECONSTRUCTION ]`**<br/>
 [![Vulkan 1.4](https://img.shields.io/badge/Vulkan-1.4_Core_%2B_HWRT_%2B_Mesh_Shaders-AC162C?style=for-the-badge&logo=vulkan&logoColor=white)](#4-bare-metal-vulkan-14-graphics-engine)
-[![shaderc](https://img.shields.io/badge/SPIR--V-shaderc_%2F_glslc_%2F_glslang-7A1C1C?style=for-the-badge)](#6-hardware-ray-tracing-meshlet-g-buffer--29-shader-pipeline)
+[![shaderc](https://img.shields.io/badge/SPIR--V-shaderc_%2F_glslc_%2F_glslang-7A1C1C?style=for-the-badge)](#6-hardware-ray-tracing-meshlet-g-buffer--33-shader-pipeline)
 [![NVIDIA Streamline](https://img.shields.io/badge/NVIDIA_Streamline-2.14.16-76B900?style=for-the-badge&logo=nvidia&logoColor=white)](#8-ai-upscaling-denoising--low-latency-pipeline)
 [![DLSS](https://img.shields.io/badge/DLSS-SR_%7C_RR_%7C_G_%7C_NIS_%7C_Reflex_%7C_DeepDVC-76B900?style=for-the-badge&logo=nvidia&logoColor=white)](#8-ai-upscaling-denoising--low-latency-pipeline)
 [![Intel XeSS](https://img.shields.io/badge/Intel_XeSS-2.x_Super_Resolution-0071C5?style=for-the-badge&logo=intel&logoColor=white)](#8-ai-upscaling-denoising--low-latency-pipeline)
@@ -49,7 +50,7 @@ Panama (FFM API)**, and **18 native runtime subsystems** — spanning 16,596 Jav
 [![SDL3](https://img.shields.io/badge/Haptics-SDL3_Gamepad_%26_Rumble-1565C0?style=for-the-badge)](#10-google-skia-2d-ui-windowing--haptics)
 [![Zstd](https://img.shields.io/badge/Compression-Zstandard_(Zstd)-0277BD?style=for-the-badge)](#14-compression-persistence-security--jvm-bootstrap)
 [![Brotli](https://img.shields.io/badge/Compression-Brotli-00695C?style=for-the-badge)](#14-compression-persistence-security--jvm-bootstrap)
-[![SQLite](https://img.shields.io/badge/Database-SQLite_3.49-003B57?style=for-the-badge&logo=sqlite&logoColor=white)](#14-compression-persistence-security--jvm-bootstrap)
+[![SQLite](https://img.shields.io/badge/Database-SQLite_3.49_(Maven_Central)-003B57?style=for-the-badge&logo=sqlite&logoColor=white)](#14-compression-persistence-security--jvm-bootstrap)
 
 <br/>
 
@@ -75,7 +76,7 @@ Panama (FFM API)**, and **18 native runtime subsystems** — spanning 16,596 Jav
 3. [Complete Native Runtime & 6-Platform Binding Matrix](#3-complete-native-runtime--6-platform-binding-matrix)
 4. [Bare-Metal Vulkan 1.4 Graphics Engine](#4-bare-metal-vulkan-14-graphics-engine)
 5. [Multi-Vendor Vulkan Extension Encyclopedia (KHR / EXT / NV / AMD / INTEL)](#5-multi-vendor-vulkan-extension-encyclopedia)
-6. [Hardware Ray Tracing, Meshlet G-Buffer & 29-Shader Pipeline](#6-hardware-ray-tracing-meshlet-g-buffer--29-shader-pipeline)
+6. [Hardware Ray Tracing, Meshlet G-Buffer & 33-Shader Pipeline](#6-hardware-ray-tracing-meshlet-g-buffer--33-shader-pipeline)
 7. [5-Channel 1K KTX2 / BasisU Auto-PBR Material Engine](#7-5-channel-1k-ktx2--basisu-auto-pbr-material-engine)
 8. [AI Upscaling, Denoising & Low-Latency Pipeline](#8-ai-upscaling-denoising--low-latency-pipeline)
 9. [Distant Horizons 10 km Quadtree & Real-World Sampler](#9-distant-horizons-10-km-quadtree--real-world-sampler)
@@ -109,18 +110,17 @@ is unsupported (for example, DLSS Frame Generation on Ampere RTX 30 or `VK_NV_cl
 pre-Blackwell GPUs), the engine degrades cleanly and logs the exact capability tier instead of faking results or
 crashing.
 
-### Verified Codebase Inventory
+### Verified Codebase Inventory (300 Commits)
 
-| Metric                                        |      Count | Breakdown                                                                                                                                                                                                                                                                                   |
-|:----------------------------------------------|-----------:|:--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| **Total Java Source Files**                   | **16,596** | Across **22** `net.chiretallyn.*` namespaces (core engine + Panama FFM bindings + BEPUphysics v2)                                                                                                                                                                                           |
-| **Core Engine (`net.chiretallyn.jing_zero`)** |    **493** | Vulkan, shaders, terrain/DH, physics, audio, entity, threading, hardware, memory, profiler, UI, video, safety, API                                                                                                                                                                          |
-| **Forge Bytecode Mixins (`forge.mixin`)**     |    **156** | Root-level interception across rendering, GL state, windowing, input, audio, chunking, physics, RNG, security, and UI                                                                                                                                                                       |
-| **BEPUphysics v2 Java 25 Port (`bepu`)**      |    **320** | Full rigid-body solver, GJK/MPR/ConvexHull narrowphase, broadphase, constraints, SIMD wide math                                                                                                                                                                                             |
-| **Panama FFM Native Binding Trees**           | **15,783** | `vulkan` (7,708), `glfw` (6,056), `skia` (448), `miniaudio` (212), `sdl` (173), `vkl` (146), `mkl` (133), `nvtx` (132), `xess` (116), `advisor` (96), `vtune` (96), `dlss` (69), `embree` (68), `ktx` (57), `tbb` (44), `amsi` (25), `zstd` (19), `shaderc` (17), `oidn` (16), `brotli` (7) |
-| **Vulkan GLSL Shaders**                       |     **29** | Ray Tracing (`rgen`/`rchit`/`rahit`/`rmiss`/`ser`), Mesh Shaders (`task`/`mesh`/`frag`), Compute (`denoiser`, `fluid`, `hiz`, `lod_svo`, `post_effects`, `nv12_to_rgba`), UI                                                                                                                |
-| **Native Binary Subsystems**                  |     **18** | Bundled under `src/main/resources/natives/` with Gradle matrix auditing (`auditNativeMatrix`)                                                                                                                                                                                               |
-| **Standalone Sub-Modules**                    |      **4** | `GradleAutoWorkers`, `GradleJargenZstd`, `JingZero_Launcher`, `JZNativeJVMManipulator`                                                                                                                                                                                                      |
+| Metric                                        |      Files |   Total Lines | Breakdown                                                                                                                                                                                        |
+|:----------------------------------------------|-----------:|--------------:|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| **Core Engine (`net.chiretallyn.jing_zero`)** |    **499** |   **152,531** | Vulkan 1.4, shaders, terrain/DH, physics, audio, entity, threading, hardware, memory, profiler, UI, video, safety, API, and 156 Forge bytecode Mixins                                            |
+| **Vulkan GLSL Shaders**                       |     **33** |    **12,260** | `.glsl`, `.comp`, `.rgen`, `.rchit`, `.rmiss`, `.rahit`, `.mesh`, `.task`, `.frag` (HWRT, SER, Meshlet G-Buffer & Shadows, SVGF Denoiser, Navier-Stokes Fluid, Hi-Z, SVO, Post-FX, NV12→RGBA)    |
+| **3rd-Party Engine Ports**                    |    **464** |    **70,709** | `bepu` (BEPUphysics v2 Java 25 SIMD port: 320 files / 63,563 lines) + `malte0811`/`me`/`org`/`net.caffeinemc` (FerriteCore, LazyDFU, Krypton, ModernFix, Lithium ports: 144 files / 7,146 lines) |
+| **Panama FFM Native Bindings (`jextract`)**   | **15,497** | **7,294,415** | `glfw`, `vulkan`, `mkl`, `skia`, `miniaudio`, `sdl`, `vkl`, `tbb`, `embree`, `ktx`, `xess`, `dlss`, `nvtx`, `vtune`, `advisor`, `amsi`, `zstd`, `shaderc`, `oidn`, `brotli`                      |
+| **GRAND TOTAL**                               | **16,493** | **7,529,915** | **164,791 lines** of handwritten core engine + shaders (`532` files) + **7,365,124 lines** of ports & Panama FFM native bindings                                                                 |
+| **Native Binary Subsystems**                  |     **18** |             — | Bundled under `src/main/resources/natives/` with Gradle matrix auditing (`auditNativeMatrix`)                                                                                                    |
+| **Standalone Sub-Modules**                    |      **4** |             — | `GradleAutoWorkers`, `GradleJargenZstd`, `JingZero_Launcher`, `JZNativeJVMManipulator`                                                                                                           |
 
 ---
 
@@ -186,8 +186,9 @@ are excluded from Git tracking via `.gitignore`. Place your local NVIDIA Streaml
 | **Intel XeSS 2**              | `net.chiretallyn.xess`           |   116 | `windows-x64`                                                                          | Cross-vendor DP4a / XMX AI temporal upscaling                                                      |
 
 Additional Panama binding packages include **Khronos KTX2 / BasisU** (`net.chiretallyn.ktx`, 57 files), **shaderc**
-(`net.chiretallyn.shaderc`, 17 files), **Windows AMSI** (`net.chiretallyn.amsi`, 25 files), and **SQLite 3.49**
-(`org.xerial:sqlite-jdbc:3.49.1.0`).
+(`net.chiretallyn.shaderc`, 17 files), and **Windows AMSI** (`net.chiretallyn.amsi`, 25 files). **SQLite 3.49**
+(`org.xerial:sqlite-jdbc:3.49.1.0`) is resolved externally as a **Maven Central** runtime dependency rather than
+bundled in the repository.
 
 ---
 
@@ -306,7 +307,7 @@ Anti-Lag 2 low latency), `VK_AMD_shader_early_and_late_fragment_tests`.
 
 ---
 
-## 6. Hardware Ray Tracing, Meshlet G-Buffer & 29-Shader Pipeline
+## 6. Hardware Ray Tracing, Meshlet G-Buffer & 33-Shader Pipeline
 
 JingZero pairs **hardware rasterized Meshlet primary visibility** with **full Hardware Ray Tracing (HWRT)** shading,
 reflections, refraction, volumetric shafts, GI, and shadows. Rather than wasting RT cores on simple opaque primary
@@ -331,7 +332,7 @@ bounces with `gl_RayFlagsOpaqueEXT` for fixed-function RT core traversal.
   occlusion culling.
 - **`VulkanSBT`:** Constructs the Shader Binding Table binding raygen, miss, closest-hit, and any-hit groups.
 
-### Complete 29-Shader Inventory (`src/main/resources/shaders/vulkan/`)
+### Complete 33-Shader Inventory (`src/main/resources/shaders/vulkan/`)
 
 | Category                       | Shader Files                                                                                                                                                        | Function                                                                                                                                                                                                                                               |
 |:-------------------------------|:--------------------------------------------------------------------------------------------------------------------------------------------------------------------|:-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -519,8 +520,9 @@ real rigid-body simulation across the world:
 ## 14. Compression, Persistence, Security & JVM Bootstrap
 
 - **Compression & Database:** Runtime streaming uses **Zstandard (`zstd`)**, **Brotli (`brotli`)**, and **SQLite 3.49**
-  (`org.xerial:sqlite-jdbc:3.49.1.0`). At build time, the custom Gradle plugin **`modules/GradleJargenZstd`** supports
-  direct Zstd JAR packaging (`zstdFast`, `zstdBalanced`, `zstdUltra`, `zstdSuper`, `zstdDist`).
+  (`org.xerial:sqlite-jdbc:3.49.1.0` via Maven Central). At build time, the custom Gradle plugin **
+  `modules/GradleJargenZstd`** supports direct Zstd JAR packaging (`zstdFast`, `zstdBalanced`, `zstdUltra`,
+  `zstdSuper`, `zstdDist`).
 - **Topology-Aware Build Plugin (`modules/GradleAutoWorkers`):** Automatically detects host OS, architecture, hybrid
   P/E-Core counts, and routes Gradle `JavaCompile` and compression to P-Cores while placing `ProcessResources`, `Test`,
   and `Reobf` on E-Cores with reserved OS headroom.
@@ -564,7 +566,7 @@ via `/jz profiler` (`JzProfilerCommand`):
 ### Common Commands (PowerShell / Windows)
 
 ```powershell
-# Compile Java sources and all 29 Vulkan SPIR-V shaders
+# Compile Java sources and all 33 Vulkan SPIR-V shaders
 .\gradlew.bat compileJava compileShaders --no-daemon
 
 # Run the 12-check Alpha Robustness, native lifecycle & OIDN/SDL3/Skia suite
@@ -592,7 +594,7 @@ via `/jz profiler` (`JzProfilerCommand`):
 ## 17. License & Credits
 
 **License:** JingZero Source-Available License & All rights not expressly granted are reserved.
-(`JZ-SAL v1.1 & ARNEGAR`) — see repository licensing terms.  
+(`JZ-SAL v1.1 & ARNEGAR`) — see `LICENSE.md` and `NOTICE.md`.  
 **Author:** Ahmet Enes (`Chiretallyn`) · [@chiretallyn on YouTube](https://www.youtube.com/@chiretallyn/videos)  
 **Credits:** Gemini & Chiretallyn — built on top of open/vendor standards from Khronos Group (Vulkan / KTX2 / SPIR-V),
 NVIDIA (Streamline / DLSS / Reflex / NVTX), Intel (oneTBB / oneMKL / Embree 4 / OpenVKL / OIDN / XeSS / VTune /
