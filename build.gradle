@@ -447,6 +447,77 @@ tasks.matching { it.name == 'downloadMCMeta' }.configureEach {
 }
 
 // ==============================================================================
+// AUTOMATIC STREAMLINE SDK PROVISIONING (For Clean Repo Clones & IDE Imports)
+// ==============================================================================
+def streamlineSdkVersion = 'v2.14.16'
+def streamlineSdkUrl = "https://github.com/NVIDIA-RTX/Streamline/releases/download/${streamlineSdkVersion}/streamline-sdk-${streamlineSdkVersion}.zip"
+
+tasks.register('ensureStreamlineSdk') {
+    group = 'jingzero'
+    description = "Auto-downloads NVIDIA Streamline SDK ${streamlineSdkVersion} and extracts dev/release DLLs if missing."
+    def devX64Dir = file("${projectDir}/src/main/resources/natives/dlss/windows-x64")
+    def relX64Dir = file("${projectDir}/natives/dlss_release/windows-x64")
+    def devArm64Dir = file("${projectDir}/src/main/resources/natives/dlss/windows-arm64")
+    def relArm64Dir = file("${projectDir}/natives/dlss_release/windows-arm64")
+
+    onlyIf {
+        boolean hasDev = new File(devX64Dir, 'sl.interposer.dll').exists() && new File(devX64Dir, 'sl.dlss.dll').exists()
+        boolean hasRel = new File(relX64Dir, 'sl.interposer.dll').exists() && new File(relX64Dir, 'sl.dlss.dll').exists()
+        !(hasDev && hasRel)
+    }
+
+    doLast {
+        if (gradle.startParameter.offline) {
+            logger.warn("[JingZero-Streamline] Offline mode enabled and Streamline DLLs missing — skipping auto-download.")
+            return
+        }
+        def cacheZip = file("${buildDir}/tmp/streamline-sdk-${streamlineSdkVersion}.zip")
+        cacheZip.parentFile.mkdirs()
+        if (!cacheZip.exists() || cacheZip.length() < 10_000_000L) {
+            println "[JingZero-Streamline] Downloading Streamline SDK ${streamlineSdkVersion} from GitHub..."
+            new URL(streamlineSdkUrl).withInputStream { ins ->
+                cacheZip.withOutputStream { outs -> outs << ins }
+            }
+        }
+        devX64Dir.mkdirs(); relX64Dir.mkdirs()
+        def zf = new java.util.zip.ZipFile(cacheZip)
+        try {
+            zf.entries().each { entry ->
+                if (entry.isDirectory()) return
+                String name = entry.name.replace('\\', '/')
+                if (!name.endsWith('.dll')) return
+                String fileName = new File(name).name
+                File target = null
+                if (name.startsWith('bin/x64/development/')) {
+                    target = new File(devX64Dir, fileName)
+                } else if (name.startsWith('bin/x64/') && !name.substring('bin/x64/'.length()).contains('/')) {
+                    target = new File(relX64Dir, fileName)
+                } else if (name.startsWith('bin/arm64/development/')) {
+                    devArm64Dir.mkdirs()
+                    target = new File(devArm64Dir, fileName)
+                } else if (name.startsWith('bin/arm64/') && !name.substring('bin/arm64/'.length()).contains('/')) {
+                    relArm64Dir.mkdirs()
+                    target = new File(relArm64Dir, fileName)
+                }
+                if (target != null) {
+                    zf.getInputStream(entry).withCloseable { ins ->
+                        target.withOutputStream { outs -> outs << ins }
+                    }
+                }
+            }
+        } finally {
+            zf.close()
+        }
+        cacheZip.delete()
+        println "[JingZero-Streamline] Extracted ${streamlineSdkVersion} development & release DLLs cleanly."
+    }
+}
+
+tasks.named('processResources').configure {
+    dependsOn 'ensureStreamlineSdk'
+}
+
+// ==============================================================================
 // ARTIFACT ASSEMBLY & RE-OBFUSCATION TASK GRAPH
 // ==============================================================================
 tasks.named('jar', Jar).configure {
