@@ -1540,10 +1540,12 @@ public final class VulkanDrawBridge {
                                 }
                                 continue;
                             }
+                            // HARD RULE: block-atlas / KTX2 slice quads are ONLY ever allowed as GUI/hotbar item icons.
+                            // Anything else (no GUI_ITEM flag) is deleted unconditionally, regardless of size or position.
                             float cov = estimateBatchNdcCoverage(b);
+                            boolean outsideHotbar = !inGuiScreen && !isBatchInBottomHotbarBand(b);
                             float maxAllowedCov = inGuiScreen ? 0.055f : 0.015f;
-                            boolean outsideHotbar = (!inGuiScreen && !isBatchInBottomHotbarBand(b));
-                            if (cov > maxAllowedCov || outsideHotbar) {
+                            if (((bFlags & BATCH_FLAG_GUI_ITEM) == 0) || cov > maxAllowedCov || outsideHotbar) {
                                 glitchDiagSuppressedCount++;
                                 if (canLogGlitchDiag()) {
                                     GLITCH_DIAG_LOGGER.warn("[GlitchDiag] ATLAS_OR_KTX2_FLASH_BLOCKED texId={} ktx2={} cov={} outsideHotbar={} idxCount={} flags=0x{} sMode={} inGui={} totalBlocked={}",
