@@ -212,9 +212,9 @@ public final class OpenVklAtmosphereEngine {
             }
 
             if (smokeD > 0.002f || fireD > 0.004f) {
-                // Carve deep soot pockets minimally so fire glows through dense dark charcoal billows (never a white cylinder!)
-                float effectiveSmokeD = (fireD > 0.55f)
-                        ? smokeD * Math.max(0.45f, 1.0f - fireD * 0.14f)
+                // Carve deep soot pockets inside the flame core so rich orange-gold fire burns clearly through dark billows!
+                float effectiveSmokeD = (fireD > 0.40f)
+                        ? smokeD * Math.max(0.18f, 1.0f - fireD * 0.36f)
                         : smokeD;
                 // Rich matte dark charcoal soot (low albedo lum = 0.06..0.14 matching real pyroclastic detonation clouds)
                 float sootLum = Math.min(0.15f, 0.06f + 0.025f * powerScale + 0.045f * (1.0f - env));
@@ -350,8 +350,8 @@ public final class OpenVklAtmosphereEngine {
         float lifeSec = 10.0f + Math.min(44.0f, explosionRadius * 1.25f);
         float powerBoost = Math.max(0.55f, Math.min(3.5f, explosionRadius / 4.0f));
         float density = (3.45f + 0.90f * powerBoost) * cfg.explosionSmokeDensityScale;
-        // Scale white-hot core strictly with blast power: TNT (power=4) burns orange-gold (~2.15), huge blasts (>=8) hit white-hot!
-        float fireTemp = Math.min(3.6f, (1.35f + 0.82f * powerBoost) * cfg.explosionSmokeDensityScale);
+        // Scale white-hot core strictly with blast power while keeping vivid golden-orange fire for TNT!
+        float fireTemp = Math.min(3.8f, (1.85f + 0.85f * powerBoost) * cfg.explosionSmokeDensityScale);
         float rise = 3.8f + Math.min(18.0f, explosionRadius * 0.38f);
         // Hardware TRNG-seeded pyroclastic morphology & combustion phase
         float seed = (float) (net.chiretallyn.jing_zero.hardware.HardwareTrng.nextDouble01() * 6.2831853);
@@ -1284,16 +1284,16 @@ public final class OpenVklAtmosphereEngine {
         }
 
         /**
-         * Realistic short-lived detonation fireball scaled strictly by explosion power (0.55s .. 2.35s),
-         * flashing brightly on ignition then rapidly cooling into orange-red embers peeking through dark soot!
+         * Realistic detonation fireball scaled by explosion power (2.4s .. 5.5s, ~4.2s for TNT),
+         * blooming warmly through billowing dark soot before cooling to deep crimson-orange embers!
          */
         public float currentFireEnvelope(float nowSec) {
             float a = age(nowSec);
-            float fireLife = Math.max(0.55f, Math.min(2.35f, 0.45f + explosionPower * 0.22f));
+            float fireLife = Math.max(2.4f, Math.min(5.5f, 1.9f + explosionPower * 0.58f));
             if (a >= fireLife) return 0.0f;
             float tOut = a / fireLife;
-            float flash = (float) Math.exp(-a * 3.8f) * (0.85f + 0.18f * Math.min(4.0f, explosionPower * 0.35f));
-            float coolTail = (float) Math.pow(1.0f - tOut, 2.2f) * 0.90f;
+            float flash = (float) Math.exp(-a * 1.15f) * (1.20f + 0.22f * Math.min(4.0f, explosionPower * 0.35f));
+            float coolTail = (float) Math.pow(1.0f - tOut, 1.45f) * 1.55f;
             return Math.max(0.0f, flash + coolTail);
         }
     }

@@ -452,8 +452,8 @@ void main() {
     float endOpenVis = max(skyLightNorm, max(savedSunVis, savedPulsarVis) * 0.85);
     float skyVisTerm = endDim
     ? (bhActive ? mix(0.58, 0.96, endOpenVis) : mix(0.32, 0.62, skyLightNorm))
-    : (netherDim ? 0.35 : (skyLightNorm * skyLightNorm * nightDim));
-    float envAmbient = endDim ? 1.0 : (netherDim ? 0.65 : max(0.45, camera.skyHorizon.w));
+    : (netherDim ? 0.78 : (skyLightNorm * skyLightNorm * nightDim));
+    float envAmbient = endDim ? 1.0 : (netherDim ? 0.95 : max(0.45, camera.skyHorizon.w));
     float iblScale = endDim
     ? ((push.enableGI != 0u && prd.bounceIndex == 0u) ? (bhActive ? 0.92 : 0.62) : (bhActive ? 1.08 : 0.85))
     : ((push.enableGI != 0u && prd.bounceIndex == 0u) ? 0.36 : (incomingSpecRefl ? 1.15 : 0.92));
@@ -513,7 +513,9 @@ void main() {
     float nvStrength = getNightVisionStrength();
     float kD_local = max(0.04, 0.96 * (1.0 - clamp(mat.metalness, 0.0, 1.0)));
     float surfaceDiffuseScale = mat.isWater ? mix(0.12, 0.85, clamp(mat.edge, 0.0, 1.0)) : (isGlass ? smoothstep(0.55, 0.92, mat.alpha) * 0.6 : 1.0);
-    vec3 baseCaveFloor = mix(vec3(0.004, 0.0045, 0.006), vec3(0.42, 0.45, 0.52), nvStrength);
+    vec3 baseCaveFloor = netherDim
+            ? mix(vec3(0.085, 0.032, 0.022), vec3(0.48, 0.44, 0.42), nvStrength)
+            : mix(vec3(0.018, 0.020, 0.026), vec3(0.42, 0.45, 0.52), nvStrength);
     vec3 caveFloor = mat.albedo * kD_local * baseCaveFloor * mix(mat.ao, 1.0, nvStrength * 0.25) * surfaceDiffuseScale;
 
     vec3 torchCol = vec3(2.85, 1.58, 0.60);
@@ -533,9 +535,65 @@ void main() {
         float tF_scale = (1.0 / (tAlpha2 + 1.0)) * clamp((1.0 - tRough) * 0.85 + mat.metalness, 0.04, 1.0);
         torchSpec = tF0 * (tD * 0.070 * tF_scale) * torchCol * pow(blockLightNorm, 1.8) * mix(0.55, 1.0, mat.ao) * surfaceDiffuseScale;
     }
-    vec3 torchLight = torchDiffuse + torchSpec
+    // True Ray-Traced Colored Lighting & Stained Glass Spectral Transmission!
+    // Trace up to 3 nearest dynamic colored lights through 07_shadow_alpha.rahit so light passing
+    // through purple/red/cyan stained glass casts REAL vivid colored light onto terrain & grass!
+    vec3 coloredDynLight = vec3(0.0);
+    float coloredCoverage = 0.0;
+    if (prd.bounceIndex == 0u && gl_HitTEXT < 64.0) {
+        int raysCast = 0;
+        for (int ci = 0; ci < 8; ++ci) {
+            float cRad = camera.dynLightPosRad[ci].w;
+            if (cRad <= 0.1) continue;
+            vec3 toC = camera.dynLightPosRad[ci].xyz - worldPos;
+            float d2C = dot(toC, toC);
+            if (d2C >= cRad * cRad || d2C < 1e-4) continue;
+            float distC = sqrt(d2C);
+            vec3 Lc = toC / distC;
+            float rawNdl = dot(shadingN, Lc);
+            float ndlC = max(0.0, (rawNdl + 0.32) / 1.32);
+            if (ndlC <= 0.002) continue;
+
+            float cVis = 1.0;
+            vec3 glassTint = vec3(1.0);
+            if (push.enableShadows != 0u && raysCast < 3 && distC > 0.35) {
+                // Non-opaque trace invokes 07_shadow_alpha.rahit -> Beer-Lambert stained glass tint!
+                cVis = traceVisibilityRayDist(shadowOrigin, Lc, max(0.15, distC - 0.55), false, glassTint);
+                raysCast++;
+            }
+            float cSat = max(glassTint.r, max(glassTint.g, glassTint.b)) - min(glassTint.r, min(glassTint.g, glassTint.b));
+            // When stained glass transmits chromatic light, let tinted rays pass clearly through the glass!
+            float effVis = (cSat > 0.12) ? max(cVis, 0.92) : cVis;
+            if (effVis <= 0.01) continue;
+
+            float normD = distC / cRad;
+            float winC = max(0.0, 1.0 - normD * normD);
+            float attC = (winC * winC) / (0.40 + d2C * 0.14);
+            vec3 lCol = camera.dynLightColPow[ci].rgb * glassTint * (camera.dynLightColPow[ci].w * (cSat > 0.12 ? 1.85 : 1.0));
+            coloredDynLight += mat.albedo * kD_local * (1.0 / PI) * lCol * (attC * ndlC * effVis * mix(0.65, 1.0, mat.ao));
+            coloredCoverage = clamp(coloredCoverage + attC * effVis * (cSat > 0.12 ? 1.6 : 0.85), 0.0, 1.0);
+        }
+        // Active explosion fireball terrain illumination
+        float fRad = camera.vklFireLightPosRad.w;
+        if (fRad > 0.5 && camera.vklFireLightColPow.w > 0.01) {
+            vec3 toF = camera.vklFireLightPosRad.xyz - worldPos;
+            float distSqF = dot(toF, toF);
+            if (distSqF < fRad * fRad && distSqF > 1e-3) {
+                float distF = sqrt(distSqF);
+                float ndlF = max(0.0, (dot(shadingN, toF / distF) + 0.35) / 1.35);
+                float normDF = distF / fRad;
+                float winF = max(0.0, 1.0 - normDF * normDF);
+                float attF = (winF * winF) / (0.75 + distSqF * 0.05);
+                coloredDynLight += mat.albedo * kD_local * (1.0 / PI) * camera.vklFireLightColPow.rgb
+                        * (camera.vklFireLightColPow.w * attF * ndlF * mix(0.65, 1.0, mat.ao));
+            }
+        }
+    }
+    // Suppress vanilla yellow blockLight wash wherever true ray-traced colored light dominates!
+    float yellowKeep = mix(1.0, 0.08, coloredCoverage);
+    vec3 torchLight = (torchDiffuse + torchSpec) * yellowKeep
             + evaluateHeldItemLight(worldPos, shadingN, V, mat.albedo, mat.roughness, mat.metalness, mat.ao) * surfaceDiffuseScale
-            + evaluateDynamicColoredLights(worldPos, shadingN, V, mat.albedo, mat.roughness, mat.metalness, mat.ao) * surfaceDiffuseScale;
+            + min(coloredDynLight, vec3(24.0)) * surfaceDiffuseScale;
 
     vec3  emissive         = vec3(0.0);
     float emissiveMask     = 0.0;
@@ -554,7 +612,7 @@ void main() {
             evaluateNavierStokesLavaSurface(worldPos, mat.albedo, getLiquidWaveStrength(), camera.camPos.w, lavaCrustAlb, lavaRough, lavaRad);
             mat.albedo = lavaCrustAlb;
             mat.roughness = lavaRough;
-            emissive = mix(emissive, lavaRad, 0.78);
+            emissive = lavaRad;
             unifiedMeanColor = mix(unifiedMeanColor, vec3(1.15, 0.36, 0.06), 0.50);
             darkDamp = max(darkDamp, 0.35);
         }
@@ -581,8 +639,8 @@ void main() {
             vec3 glintHdr = vec3(0.0);
             float glintEnergy = 0.0;
             evaluateStormVortexGlint(glintUv, glintFresnel, viewShift, camera.camPos.w, getEnchantGlintRes(), glintCol, glintIntensity, glintHdr, glintEnergy);
-            emissive += glintHdr;
-            emissiveMask = max(emissiveMask, clamp(glintEnergy * 0.95 + 0.35 * glintIntensity, 0.0, 1.0));
+            emissive += min(glintHdr * 0.85, vec3(2.8));
+            emissiveMask = max(emissiveMask, clamp(glintEnergy * 0.85, 0.0, 0.95));
             unifiedMeanColor = max(unifiedMeanColor, glintCol * clamp(0.95 * glintIntensity, 0.15, 2.5));
             unifiedLightNorm = max(unifiedLightNorm, clamp(0.85 * glintIntensity, 0.0, 1.0));
         }

@@ -101,7 +101,7 @@ public final class BlockFractureManager {
     private static final int MAX_EXPLOSION_SHARD_BLOCKS_PER_BLAST = 72;
     private static final int MAX_SOUNDS_PER_TICK = 4;
     private static final int MAX_SECONDARY_BREAKS_PER_TICK = 6;
-    private static final int MAX_STATIC_SYNCS_PER_STEP = 96;
+    private static final int MAX_STATIC_SYNCS_PER_STEP = 24;
     private static final long MAX_BEPU_STEP_BUDGET_NANOS = 4_000_000L; // 4.0 ms/frame hard cap — NEVER freeze to 1 FPS!
     private static final float MAX_SHARD_SPEED = 18.0f;
 
@@ -835,7 +835,7 @@ public final class BlockFractureManager {
             //    so the Main Render Thread NEVER stalls waiting for TBB worker threads busy with Distant Horizons!
             //    For huge explosions (> 128 awake shards), fan out across Intel oneTBB!
             long frStepStart = System.nanoTime();
-            net.chiretallyn.bepu.utilities.IThreadDispatcher bepuDisp = (awakeCount > 128)
+            net.chiretallyn.bepu.utilities.IThreadDispatcher bepuDisp = (awakeCount > 24)
                     ? net.chiretallyn.bepu.utilities.TbbThreadDispatcher.getDefault()
                     : null;
             simulation.Timestep(dt, bepuDisp);

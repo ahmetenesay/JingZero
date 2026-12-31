@@ -1072,7 +1072,7 @@ public final class VulkanDrawBridge {
                 float maxU = Math.max(Math.max(u0, u1), Math.max(u2, u3));
                 float minV = Math.min(Math.min(v0, v1), Math.min(v2, v3));
                 float maxV = Math.max(Math.max(v0, v1), Math.max(v2, v3));
-                if ((maxU - minU) > 0.40f || (maxV - minV) > 0.40f) {
+                if ((maxU - minU) > 0.22f || (maxV - minV) > 0.22f) {
                     if ((worldRenderPhase || guiItemPbrActive) && canLogGlitchDiag()) {
                         String shName = "?";
                         try {
@@ -1465,8 +1465,13 @@ public final class VulkanDrawBridge {
                     }
 
                     int texId = batchTextureId[b];
-                    // Guard against fullscreen white/gray/block-atlas flash batches over live 3D HWRT gameplay!
+                    // Multi-frame ring-safe slot sync: block oversized world/viewmodel & atlas flashes in HWRT!
                     if (rtActive && !ss.isComputePtActiveMode() && inWorldNow) {
+                        // ANY untextured 3D world/viewmodel cube/mesh (idxCount=72 seen 1974x in GlitchDiag!)
+                        // MUST be suppressed in HWRT regardless of screen coverage (only thin block outline <= 24 idx stays!).
+                        if (!inGuiScreen && texId == 0 && (bFlags & BATCH_FLAG_WORLD_OR_VIEWMODEL) != 0 && batchIndexCount[b] >= 30) {
+                            continue;
+                        }
                         if (texId > 0
                                 && texId != net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.RT_COMPOSITE_TEX_ID
                                 && texId != net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.MOON_CUSTOM_TEX_ID
@@ -1480,7 +1485,9 @@ public final class VulkanDrawBridge {
                         }
                         if (texId > 0 && texId == diagBlockAtlasId) {
                             float cov = estimateBatchNdcCoverage(b);
-                            if (cov > 0.12f) {
+                            // Hotbar/inventory icons cover < 0.015 of screen; anything larger during live HWRT is a stray atlas flash!
+                            float maxAllowedAtlasCov = inGuiScreen ? 0.18f : 0.045f;
+                            if (cov > maxAllowedAtlasCov) {
                                 glitchDiagSuppressedCount++;
                                 if (canLogGlitchDiag()) {
                                     GLITCH_DIAG_LOGGER.warn("[GlitchDiag] BLOCK_ATLAS_FLASH_BLOCKED texId={} cov={} idxCount={} flags=0x{} sMode={} inGui={} totalBlocked={}",
@@ -1492,7 +1499,7 @@ public final class VulkanDrawBridge {
                         }
                         if (!inGuiScreen && texId == 0 && (bFlags & BATCH_FLAG_WORLD_OR_VIEWMODEL) != 0 && batchIndexCount[b] >= 6) {
                             float cov = estimateBatchNdcCoverage(b);
-                            if (cov > 0.25f) {
+                            if (cov > 0.12f) {
                                 glitchDiagSuppressedCount++;
                                 if (canLogGlitchDiag()) {
                                     GLITCH_DIAG_LOGGER.warn("[GlitchDiag] GRAY_WORLD_QUAD_FLASH_BLOCKED cov={} idxCount={} flags=0x{} color=({},{},{},{}) totalBlocked={}",

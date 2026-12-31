@@ -2307,19 +2307,19 @@ out vec3 outLavaRadiance) {
     float ridge = 1.0 - abs(conv1 * 2.0 - 1.0);
     float heat = clamp(pow(ridge, 1.65) * 0.82 + abs(ns.z) * 0.25 + max(0.0, conv0 - 0.55) * 0.55, 0.0, 1.0);
 
-    // Basaltic cooling crust vs 1200K-1700K incandescent magma cracks
-    vec3 basaltCrust = clamp(baseAlbedo * 0.26, vec3(0.025, 0.012, 0.008), vec3(0.20, 0.08, 0.04));
-    vec3 deepRed = vec3(0.95, 0.14, 0.02);
-    vec3 brightAmber = vec3(2.85, 0.88, 0.12);
-    vec3 whiteCore = vec3(4.60, 2.55, 0.65);
+    // Basaltic cooling crust vs sharp incandescent magma fissures (high contrast, never blown to flat peach!)
+    vec3 basaltCrust = clamp(baseAlbedo * 0.14, vec3(0.015, 0.008, 0.005), vec3(0.09, 0.035, 0.018));
+    vec3 deepRed = vec3(0.72, 0.07, 0.01);
+    vec3 brightAmber = vec3(1.85, 0.48, 0.04);
+    vec3 whiteCore = vec3(2.65, 1.35, 0.25);
 
-    vec3 magmaGlow = mix(deepRed, brightAmber, smoothstep(0.20, 0.65, heat));
-    magmaGlow = mix(magmaGlow, whiteCore, smoothstep(0.72, 0.98, heat));
+    vec3 magmaGlow = mix(deepRed, brightAmber, smoothstep(0.32, 0.72, heat));
+    magmaGlow = mix(magmaGlow, whiteCore, smoothstep(0.80, 0.99, heat));
 
-    float crackMask = smoothstep(0.28, 0.86, heat);
-    outCrustAlbedo = mix(basaltCrust, clamp(baseAlbedo * 1.25, vec3(0.2), vec3(1.0)), crackMask);
-    outLavaRoughness = mix(0.84, 0.24, crackMask);
-    outLavaRadiance = magmaGlow * (0.45 + 0.95 * crackMask);
+    float crackMask = smoothstep(0.42, 0.88, heat);
+    outCrustAlbedo = mix(basaltCrust, clamp(baseAlbedo * 0.95, vec3(0.15), vec3(0.85)), crackMask);
+    outLavaRoughness = mix(0.88, 0.26, crackMask);
+    outLavaRadiance = magmaGlow * (0.14 + 0.86 * crackMask);
 }
 
 vec2 waterHash22(vec2 p) {
@@ -3097,39 +3097,37 @@ void evaluateStormVortexGlint(
     float glintRes,
     vec3 glintColor,
     float glintIntensity,
-out vec3 outEmissive,
-out float outEnergy
+    out vec3 outEmissive,
+    out float outEnergy
 ) {
-    float resNorm = clamp(glintRes / 512.0, 1.0, 4.0);
-    int octaves = (glintRes >= 1536.0) ? 5 : 4;
-    vec2 c = fract(uv + viewShift * 0.14) - 0.5;
-    float r = length(c);
-    float theta = atan(c.y, c.x);
+    // High-contrast, dramatic dual-scrolling diagonal & spiral arcane energy bands
+    // with prismatic spectral shift (deep violet -> electric cyan -> hot silver-white core)
+    // and clean dark troughs so the underlying sword/armor pixel texture always shines through!
+    vec2 p = uv * 2.4 + viewShift * 0.45;
+    float warp = jzGlintNoise(p * 2.2 + vec2(timeSec * 0.45, -timeSec * 0.35)) * 0.85;
 
-    float w1 = sin(c.x * 6.283 + timeSec * 1.45) * cos(c.y * 6.283 - timeSec * 1.15) * 0.42;
-    float swirlA = theta * 3.0 + r * 11.5 - timeSec * 3.4 + w1;
-    float swirlB = -theta * 2.0 + r * 8.5 + timeSec * 2.35 - w1 * 0.85;
+    // Primary crisp flowing diagonal arcane ribbon (classic MC sheen elevated to true plasma waves)
+    float diagA = fract((p.x * 1.15 + p.y * 0.85) * 1.35 + warp * 0.45 - timeSec * 0.55);
+    float bandA = pow(max(0.0, 1.0 - abs(diagA * 2.0 - 1.0)), 6.5);
 
-    float armA = smoothstep(0.18, 0.94, 0.5 + 0.5 * sin(swirlA + jzGlintNoise(c * 4.5 + vec2(timeSec * 0.6, -timeSec * 0.4)) * 2.4));
-    float armB = smoothstep(0.22, 0.92, 0.5 + 0.5 * cos(swirlB - jzGlintNoise(c * 3.8 - vec2(timeSec * 0.5, timeSec * 0.35)) * 2.1));
-    float cycloneAura = clamp(armA * 0.65 + armB * 0.45, 0.0, 1.0);
+    // Counter-scrolling steeper secondary shimmer wave
+    float diagB = fract((p.x * -0.75 + p.y * 1.45) * 1.80 - warp * 0.38 + timeSec * 0.72);
+    float bandB = pow(max(0.0, 1.0 - abs(diagB * 2.0 - 1.0)), 8.5) * 0.85;
 
-    vec2 pA = vec2(cos(swirlA), sin(swirlA)) * (r * 3.2 + 0.45) + c * 3.6 + vec2(0.0, timeSec * 0.95);
-    vec2 pB = vec2(cos(swirlB), sin(swirlB)) * (r * 2.7 + 0.38) - c * 3.0 - vec2(timeSec * 0.78, 0.0);
-    float ridgeA = jzGlintRidged(pA * (1.25 + resNorm * 0.12), octaves);
-    float ridgeB = jzGlintRidged(pB * (1.55 + resNorm * 0.15) + vec2(4.2, -3.1), octaves);
+    // Fine crackling high-frequency energy veins riding inside the bands
+    float ridge = jzGlintRidged(p * 4.5 + vec2(timeSec * 0.8, -timeSec * 1.1), 4);
+    float veins = smoothstep(0.62, 0.94, ridge);
 
-    float arcA = smoothstep(0.54, 0.93, ridgeA);
-    float arcB = smoothstep(0.58, 0.94, ridgeB) * 0.88;
-    float haloA = pow(clamp(ridgeA, 0.0, 1.0), 2.4);
-    float pulse = 0.78 + 0.22 * sin(timeSec * 6.5 + r * 9.0 - theta * 2.0);
-    float fresnelRim = pow(clamp(fresnel, 0.0, 1.0), 1.65);
+    float bandMask = clamp(bandA + bandB, 0.0, 1.0);
+    float energy = clamp(bandMask * (0.48 + 0.88 * veins) + pow(clamp(fresnel, 0.0, 1.0), 3.0) * 0.28, 0.0, 1.0);
 
-    vec3 plasmaBody = glintColor * (cycloneAura * 1.15 + haloA * 2.25 + (arcA + arcB) * 3.60 + fresnelRim * 1.35) * pulse;
-    vec3 arcCore = mix(glintColor, vec3(1.0, 0.99, 1.0), 0.46) * pow(clamp(max(arcA, arcB), 0.0, 1.0), 2.4) * 2.35;
+    // Prismatic iridescent sweep across each ribbon
+    float huePhase = fract(diagA + timeSec * 0.18 + p.y * 0.25);
+    vec3 prismShift = mix(glintColor * vec3(1.15, 0.55, 1.35), vec3(0.22, 0.88, 1.30), smoothstep(0.2, 0.8, sin(huePhase * 6.28318) * 0.5 + 0.5));
+    vec3 coreWhite = mix(prismShift, vec3(1.0, 0.97, 1.0), 0.72) * pow(clamp(bandMask * veins, 0.0, 1.0), 1.6) * 2.1;
 
-    outEmissive = (plasmaBody + arcCore) * glintIntensity;
-    outEnergy = clamp((cycloneAura * 0.35 + max(arcA, arcB) * 0.85 + fresnelRim * 0.35) * glintIntensity, 0.0, 1.0);
+    outEmissive = (prismShift * (bandMask * 1.35 + energy * 0.85) + coreWhite) * clamp(glintIntensity, 0.1, 2.0);
+    outEnergy = clamp(energy * 0.85, 0.0, 1.0);
 }
 
 #endif // JING_COMMON_HWRT_GLSL
