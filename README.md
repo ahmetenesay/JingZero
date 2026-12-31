@@ -591,7 +591,8 @@ via `/jz profiler` (`JzProfilerCommand`):
 
 ## 17. License & Credits
 
-**License:** All Rights Reserved (`ARR`) — see repository licensing terms.  
+**License:** JingZero Source-Available License & All rights not expressly granted are reserved.
+(`JZ-SAL v1.1 & ARNEGAR`) — see repository licensing terms.  
 **Author:** Ahmet Enes (`Chiretallyn`) · [@chiretallyn on YouTube](https://www.youtube.com/@chiretallyn/videos)  
 **Credits:** Gemini & Chiretallyn — built on top of open/vendor standards from Khronos Group (Vulkan / KTX2 / SPIR-V),
 NVIDIA (Streamline / DLSS / Reflex / NVTX), Intel (oneTBB / oneMKL / Embree 4 / OpenVKL / OIDN / XeSS / VTune /
