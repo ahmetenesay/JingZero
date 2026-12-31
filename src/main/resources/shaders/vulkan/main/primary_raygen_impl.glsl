@@ -108,6 +108,7 @@ void main() {
     bool usedHybridGbufMotion = false;
     vec2 hybridGbufMotion = vec2(0.0);
     vec3 primarySpecularAccum = vec3(0.0);
+    float primarySpecHitDist = 0.0;
     bool recordedHwrtZ = false;
     float hwrtDepthZ = 1.0;
 
@@ -241,11 +242,17 @@ void main() {
                             prd.blockLight = toFp16Unit(max(gBlockLight, gEmitM));
                             prd.transKind = useRasterShadingOnly ? 11u : 0u;
 
-                            // Direct Sun/Moon PBR:
-                            //   - Near HWRT chunks: real hardware shadow ray + smooth transition across blendW
-                            //   - Distant Horizons (w==2.0) or past resolution-adaptive cutoff: analytical raster shading (0 RT rays!)
+                            // Direct Sun/Moon PBR + AAA Foliage Cuticle Roughness on Hybrid Meshlet G-Buffer!
+                            // (Hybrid G-Buffer shades ALL solid chunks AND alpha-cutout leaves, saplings, grass, flowers & vines!)
+                            bool gIsFoliage = !isDhRasterHit && (gMetal < 0.14) && (gEmitM < 0.1)
+                            && (((gAlb.g >= gAlb.r * 0.94) && (gAlb.g >= gAlb.b * 1.02) && max(gAlb.r, max(gAlb.g, gAlb.b)) > 0.02)
+                            || ((max(gAlb.r, max(gAlb.g, gAlb.b)) - min(gAlb.r, min(gAlb.g, gAlb.b))) > 0.28 * max(max(gAlb.r, max(gAlb.g, gAlb.b)), 0.01)));
+                            if (gIsFoliage) {
+                                gRough = clamp(min(gRough, 0.30), 0.14, 0.34);
+                            }
                             vec3 gV = normalize(-sDir);
                             vec3 gDirect = vec3(0.0);
+                            float gSavedSunVis = 0.0;
                             float sunElev = smoothstep(-0.06, 0.10, sunDirNorm.y);
                             if (!isNetherDimension() && !isEndDimension() && camera.sunDirection.w > 0.001 && sunElev > 0.001 && dot(gN, sunDirNorm) > 0.0) {
                                 vec3 shTint = vec3(1.0);
@@ -265,6 +272,7 @@ void main() {
                                     shVis = 1.0;
                                 }
                                 prd.sunVisibility = toFp16Unit(shVis);
+                                gSavedSunVis = shVis;
                                 if (shVis > 0.01) {
                                     float sunTw = exp(-jzSqr((sunDirNorm.y - 0.04) * (1.0 / 0.16)));
                                     vec3 sunCol = mix(vec3(3.35, 3.12, 2.75), vec3(3.55, 0.96, 0.28), clamp(sunTw * 1.15, 0.0, 1.0))
@@ -351,11 +359,83 @@ void main() {
                             float gNv = getNightVisionStrength();
                             vec3 gCaveFloor = gAlb * gKd * mix(vec3(0.004, 0.0045, 0.006), vec3(0.42, 0.45, 0.52), gNv) * mix(gAo, 1.0, gNv * 0.25);
 
-                            // Colored Real Placed Torch / Block Light (diffuse + GGX specular) on Hybrid Meshlet G-Buffer!
-                            vec3 gTorchCol = vec3(2.85, 1.52, 0.56);
-                            vec3 gTorchDiff = gAlb * gKd * gTorchCol * pow(gBlockLight, 2.0) * gAo;
+                            // REAL Radial Inverse-Square Ray-Traced Colored Lighting & Stained Glass Spectral Transmission!
+                            // Traces up to 4 nearest dynamic lights (beacon, sea lantern, torches, lava, etc.) through
+                            // 07_shadow_alpha.rahit so purple/red/cyan stained glass projects REAL vivid colored light onto terrain!
+                            vec3 gDynLight = vec3(0.0);
+                            vec3 gFoliageDyn = vec3(0.0);
+                            float gColoredCov = 0.0;
+                            if (!useRasterShadingOnly && gDist < 72.0) {
+                                int gRaysCast = 0;
+                                for (int ci = 0; ci < 8; ++ci) {
+                                    float cRad = camera.dynLightPosRad[ci].w;
+                                    if (cRad <= 0.1) continue;
+                                    vec3 toC = camera.dynLightPosRad[ci].xyz - gWorldPos;
+                                    float d2C = dot(toC, toC);
+                                    if (d2C >= cRad * cRad || d2C < 1e-4) continue;
+                                    float distC = sqrt(d2C);
+                                    vec3 Lc = toC / distC;
+                                    float rawNdl = dot(gN, Lc);
+                                    float ndlC = max(0.0, (rawNdl + 0.30) / 1.30);
+                                    if (ndlC <= 0.002 && !gIsFoliage) continue;
+
+                                    float cVis = 1.0;
+                                    vec3 glassTint = vec3(1.0);
+                                    if (push.enableShadows != 0u && gRaysCast < 4 && distC > 0.35) {
+                                        // Non-opaque ray invokes 07_shadow_alpha.rahit -> Beer-Lambert stained-glass tint!
+                                        cVis = traceVolumetricVisibilityDist(gWorldPos + gN * 0.035, Lc, max(0.15, distC - 0.55), false, glassTint);
+                                        gRaysCast++;
+                                    }
+                                    float cSat = max(glassTint.r, max(glassTint.g, glassTint.b)) - min(glassTint.r, min(glassTint.g, glassTint.b));
+                                    float effVis = (cSat > 0.10) ? max(cVis, 0.94) : cVis;
+                                    if (effVis <= 0.01) continue;
+
+                                    float normD = distC / cRad;
+                                    float winC = max(0.0, 1.0 - normD * normD);
+                                    float attC = (winC * winC) / (0.30 + d2C * 0.10);
+                                    vec3 lCol = camera.dynLightColPow[ci].rgb * glassTint * (camera.dynLightColPow[ci].w * (cSat > 0.10 ? 2.25 : 1.15));
+                                    gDynLight += gAlb * gKd * (1.0 / PI) * lCol * (attC * ndlC * effVis * mix(0.65, 1.0, gAo));
+                                    if (ndlC > 0.002) {
+                                        vec3 cH = normalize(gV + Lc);
+                                        float cNdH = max(0.0, dot(gN, cH));
+                                        float cA = gRough * gRough;
+                                        float cA2 = max(1e-4, cA * cA);
+                                        float cDen = cNdH * cNdH * (cA2 - 1.0) + 1.0;
+                                        float cD = cA2 / (PI * cDen * cDen + 1e-5);
+                                        vec3 cF0 = mix(vec3(0.04), gAlb, gMetal);
+                                        gDynLight += cF0 * min(cD * 0.09, 2.5) * lCol * (attC * effVis * ndlC);
+                                    }
+                                    if (gIsFoliage) {
+                                        gFoliageDyn += evaluateAaaFoliageLightTrans(gN, gV, Lc, gAlb, lCol * (attC * effVis), 0.72) * 0.78;
+                                        gFoliageDyn += evaluateAaaFoliageCuticleSpec(gN, gV, Lc, gRough, lCol * (attC * effVis)) * 0.72;
+                                    }
+                                    gColoredCov = clamp(gColoredCov + attC * effVis * (cSat > 0.10 ? 1.85 : 1.05), 0.0, 1.0);
+                                }
+                                // Active explosion fireball radial terrain illumination
+                                float fRad = camera.vklFireLightPosRad.w;
+                                if (fRad > 0.5 && camera.vklFireLightColPow.w > 0.01) {
+                                    vec3 toF = camera.vklFireLightPosRad.xyz - gWorldPos;
+                                    float distSqF = dot(toF, toF);
+                                    if (distSqF < fRad * fRad && distSqF > 1e-3) {
+                                        float distF = sqrt(distSqF);
+                                        float ndlF = max(0.0, (dot(gN, toF / distF) + 0.35) / 1.35);
+                                        float normDF = distF / fRad;
+                                        float winF = max(0.0, 1.0 - normDF * normDF);
+                                        float attF = (winF * winF) / (0.75 + distSqF * 0.05);
+                                        gDynLight += gAlb * gKd * (1.0 / PI) * camera.vklFireLightColPow.rgb
+                                        * (camera.vklFireLightColPow.w * attF * ndlF * mix(0.65, 1.0, gAo));
+                                    }
+                                }
+                            }
+
+                            // Suppress Minecraft's ugly Manhattan diamond blockLight floodfill!
+                            // Real inverse-square radial RT lights above own all nearby illumination.
+                            float gYellowKeep = useRasterShadingOnly ? 0.65 : mix(0.26, 0.0, gColoredCov);
+                            float gSmoothB = smoothstep(0.08, 1.0, gBlockLight);
+                            vec3 gTorchCol = vec3(2.55, 1.48, 0.62);
+                            vec3 gTorchDiff = gAlb * gKd * gTorchCol * (gSmoothB * gSmoothB * gYellowKeep) * gAo;
                             vec3 gTorchSpec = vec3(0.0);
-                            if (gBlockLight > 0.02) {
+                            if (gBlockLight > 0.04 && gYellowKeep > 0.01) {
                                 vec3 tL = normalize(gV + gN * 0.55);
                                 vec3 tH = normalize(gV + tL);
                                 float tNdH = max(0.0, dot(gN, tH));
@@ -365,12 +445,40 @@ void main() {
                                 float tD = tA2 / (PI * tDen * tDen + 1e-5);
                                 vec3 tF0 = mix(vec3(0.04), gAlb, gMetal);
                                 float tFs = (1.0 / (tA2 + 1.0)) * clamp((1.0 - gRough) * 0.85 + gMetal, 0.04, 1.0);
-                                gTorchSpec = tF0 * (tD * 0.070 * tFs) * gTorchCol * pow(gBlockLight, 1.8) * mix(0.55, 1.0, gAo);
+                                gTorchSpec = tF0 * (tD * 0.070 * tFs) * gTorchCol * (gSmoothB * gSmoothB * gYellowKeep) * mix(0.55, 1.0, gAo);
                             }
-                            vec3 gTorchLight = gTorchDiff + gTorchSpec;
+                            vec3 gTorchLight = gTorchDiff + gTorchSpec + min(gDynLight, vec3(28.0));
 
                             // Dynamic Held-Item Light (Main-Hand & Off-Hand Torch/Lantern/Glowstone/Lava Bucket!)
                             vec3 gHeldLight = evaluateHeldItemLight(gWorldPos, gN, gV, gAlb, gRough, gMetal, gAo);
+
+                            // AAA Thin-Walled Foliage BSDF on Hybrid Meshlet G-Buffer (tree leaves, saplings, grass, flowers, vines!)
+                            vec3 gFoliageSss = vec3(0.0);
+                            if (gIsFoliage) {
+                                gFoliageSss += evaluateAaaFoliageSkyCanopy(
+                                    gN, gV, gAlb, camera.skyZenith.rgb, camera.skyHorizon.rgb,
+                                    gSkyLight, gEnvAmb * max(0.28, gNightDim), gRough);
+                                if (!gNetherDim && !gEndDim && sunElev > 0.01) {
+                                    float gSunTw = exp(-jzSqr((sunDirNorm.y - 0.04) * (1.0 / 0.16)));
+                                    vec3 sssSun = mix(vec3(3.20, 2.98, 2.55), vec3(3.55, 1.08, 0.30), clamp(gSunTw * 1.15, 0.0, 1.0))
+                                    * camera.sunDirection.w * sunElev;
+                                    gFoliageSss += evaluateAaaFoliageLightTrans(gN, gV, sunDirNorm, gAlb, sssSun * max(gSavedSunVis, gSkyLight * 0.28), 0.82) * 0.85;
+                                    gFoliageSss += evaluateAaaFoliageCuticleSpec(gN, gV, sunDirNorm, gRough, sssSun * gSavedSunVis) * 0.78;
+                                } else if (!gNetherDim && !gEndDim) {
+                                    vec3 mDir = -sunDirNorm;
+                                    float mElev = smoothstep(-0.02, 0.14, mDir.y);
+                                    if (mElev > 0.01) {
+                                        vec3 sssMoon = vec3(0.45, 0.58, 0.96) * mElev * max(gSkyLight * 0.80, 0.18);
+                                        gFoliageSss += evaluateAaaFoliageLightTrans(gN, gV, mDir, gAlb, sssMoon, 0.70) * 0.82;
+                                        gFoliageSss += evaluateAaaFoliageCuticleSpec(gN, gV, mDir, gRough, sssMoon) * 0.65;
+                                    }
+                                }
+                                if (gBlockLight > 0.05 && gYellowKeep > 0.01) {
+                                    vec3 tDir = normalize(vec3(0.0, 0.45, 0.0) - gV * 0.65);
+                                    gFoliageSss += evaluateAaaFoliageLightTrans(gN, gV, tDir, gAlb, gTorchCol * (gSmoothB * gSmoothB * gYellowKeep), 0.75) * 0.45;
+                                }
+                                gFoliageSss += min(gFoliageDyn, vec3(8.0));
+                            }
 
                             vec3 gEmit = (gEmitM > 0.05) ? (gAlb * 2.4 * gEmitM) : vec3(0.0);
 
@@ -419,7 +527,7 @@ void main() {
                                 }
                             }
 
-                            prd.radiance = toFp16Hdr(gDirect + gWitherSpot + gIbl + gCaveFloor + gTorchLight + gHeldLight + gEmit);
+                            prd.radiance = toFp16Hdr(gDirect + gWitherSpot + gIbl + gCaveFloor + gTorchLight + gHeldLight + gFoliageSss + gEmit);
 
                             usedHybridGbufMotion = true;
                             hybridGbufMotion = -gMotM.rg;
@@ -676,6 +784,9 @@ void main() {
 
                     JZ_TRACE_RADIANCE(gl_RayFlagsNoneEXT,
                     hitWorldPos + geomN * 0.012, 0.008, reflDir, push.rayMaxDist);
+if (s == 0u) {
+    primarySpecHitDist = (prd.hitKind != 0u) ? prd.hitT : push.rayMaxDist;
+}
 
                     vec3 reflRad = vec3(prd.radiance);
                     if (prd.hitKind != 0u && !isWaterExit) {
@@ -861,6 +972,9 @@ if (rtSpecReflOn && !doCheckerSpec && bounce == 0u && prd.hitKind == 1u && surfP
                         uint specRayFlags = (savedRough >= 0.12) ? gl_RayFlagsOpaqueEXT : gl_RayFlagsNoneEXT;
                         JZ_TRACE_RADIANCE(specRayFlags,
                         savedHitPos + geomN * 0.012, 0.008, specDir, reflMaxDist);
+if (s == 0u) {
+    primarySpecHitDist = (prd.hitKind != 0u) ? prd.hitT : reflMaxDist;
+}
 
                         vec3 specRad = vec3(prd.radiance);
                         if (prd.hitKind != 0u) {
@@ -1319,4 +1433,27 @@ imageStore(imgRadiance, pixel, vec4(finalColor, 1.0 + clamp(primaryEmissiveMask,
     imageStore(imgAlbedoRoughness, pixel, vec4(sqrt(clamp(primaryAlbedo, vec3(0.0), vec3(1.0))), primaryRoughness));
     imageStore(imgReactiveMask, pixel, vec4(reactiveMask, 0.0, 0.0, 0.0));
     imageStore(imgCurrentSpecular, pixel, vec4(finalSpec, primaryMetallic));
+
+// Dedicated Linear G-Buffer tags for NVIDIA Streamline DLSS Ray Reconstruction (sl::kBufferType*)
+// Covers ALL primary hits: blocks (4/5 maps), items (4 maps), entities (3 maps), water, glass, DH & sky!
+bool dlssIsSky = (primaryHitT >= push.rayMaxDist) || (dot(primaryNormal, primaryNormal) < 0.01);
+vec3 dlssClampedAlb = clamp(primaryAlbedo, vec3(0.0), vec3(1.0));
+vec3 dlssDiffAlb = dlssIsSky ? vec3(0.0) : (dlssClampedAlb * (1.0 - primaryMetallic));
+vec3 dlssF0 = mix(vec3(0.04), dlssClampedAlb, primaryMetallic);
+vec3 dlssSafeN = dlssIsSky ? vec3(0.0, 1.0, 0.0) : normalize(primaryNormal);
+float dlssNoV = clamp(dot(dlssSafeN, -unjitRayDir), 0.0, 1.0);
+float dlssRough = clamp(primaryRoughness, 0.0, 1.0);
+float dlssR2 = dlssRough * dlssRough;
+// NVIDIA EnvBRDFApprox2 (ProgrammingGuideDLSS_RR.md Section 4.2.1)
+vec4 dlssC0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+vec4 dlssC1 = vec4(1.0, 0.0425, 1.04, -0.04);
+vec4 dlssR = dlssR2 * dlssC0 + dlssC1;
+float dlssA004 = min(dlssR.x * dlssR.x, exp2(-9.28 * dlssNoV)) * dlssR.x + dlssR.y;
+vec2 dlssAB = vec2(-1.04, 1.04) * dlssA004 + dlssR.zw;
+vec3 dlssSpecAlb = dlssIsSky ? vec3(0.0) : clamp(dlssF0 * dlssAB.x + dlssAB.y, vec3(0.0), vec3(1.0));
+vec4 dlssNormRough = dlssIsSky ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(dlssSafeN, dlssRough);
+imageStore(imgDlssDiffuseAlbedo, pixel, vec4(dlssDiffAlb, 1.0));
+imageStore(imgDlssSpecularAlbedo, pixel, vec4(dlssSpecAlb, 1.0));
+imageStore(imgDlssNormalRoughness, pixel, dlssNormRough);
+imageStore(imgDlssSpecHitDist, pixel, vec4(dlssIsSky ? 0.0 : clamp(primarySpecHitDist, 0.0, 16384.0), 0.0, 0.0, 0.0));
 }

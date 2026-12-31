@@ -112,6 +112,7 @@ public final class VulkanDrawBridge {
     private static final byte BATCH_FLAG_DEPTH_CLEAR = 1;
     private static final byte BATCH_FLAG_VERTEX_BUFFER = 2;
     private static final byte BATCH_FLAG_WORLD_OR_VIEWMODEL = 16;
+    private static final byte BATCH_FLAG_GUI_ITEM = 32;
     private byte[] batchFlags = new byte[batchCapacity]; // bit 0 = isDepthClear, bit 1 = isVertexBufferBatch, bit 2 = flushMeshlets, bit 3 = preWorldDepthClear
     private int[] batchOffscreenSeq = new int[batchCapacity];
     private boolean[] batchScissorEnabled = new boolean[batchCapacity];
@@ -433,88 +434,7 @@ public final class VulkanDrawBridge {
         mappedVertices.set(ValueLayout.JAVA_FLOAT, off + 28L, u);
         mappedVertices.set(ValueLayout.JAVA_FLOAT, off + 32L, v);
     }
-
-    private void recordBatchInternal(int firstIndex, int indexCount, Object mvp, int effectiveTexId) {
-        if (indexCount <= 0) return;
-        rawRecordedDrawsThisFrame++;
-        MklMath.extractMatrix4x4ColMajorInto(mvp, tempRawMvp);
-        GpuDataVectorAccelerator.multiplyMat4ColumnMajor(VK_Z_REMAP_COL, 0, tempRawMvp, 0, tempMvp, 0);
-
-        tempColorMod[0] = 1.0f;
-        tempColorMod[1] = 1.0f;
-        tempColorMod[2] = 1.0f;
-        tempColorMod[3] = 1.0f;
-        try {
-            float[] sc = com.mojang.blaze3d.systems.RenderSystem.getShaderColor();
-            if (sc != null && sc.length >= 4) {
-                tempColorMod[0] = sc[0];
-                tempColorMod[1] = sc[1];
-                tempColorMod[2] = sc[2];
-                tempColorMod[3] = sc[3];
-            }
-        } catch (Throwable ignored) {}
-
-        int blendMode;
-        if (!stateBlendEnabled) {
-            blendMode = VulkanGraphicsPipeline.BLEND_NONE;
-        } else if (stateAdditiveBlend) {
-            blendMode = VulkanGraphicsPipeline.BLEND_ADDITIVE;
-        } else {
-            blendMode = VulkanGraphicsPipeline.BLEND_ALPHA;
-        }
-
-        int shaderMode = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager
-                .getInstance().resolveShaderMode(effectiveTexId);
-        // Route Minecraft's PNG enchantment glint passes to our procedural Storm-Vortex Electric Glint (shaderMode = 6)
-        boolean isGlintPass = (shaderMode == 6);
-        if (!isGlintPass) {
-            try {
-                var activeShader = com.mojang.blaze3d.systems.RenderSystem.getShader();
-                if (activeShader != null && activeShader.getName() != null
-                        && activeShader.getName().toLowerCase(java.util.Locale.ROOT).contains("glint")) {
-                    isGlintPass = true;
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        float alphaCutout;
-        if (isGlintPass) {
-            shaderMode = 6;
-            var vCfg = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance();
-            int rgb = vCfg.resolveEnchantGlintRgb();
-            tempColorMod[0] = ((rgb >> 16) & 0xFF) / 255.0f;
-            tempColorMod[1] = ((rgb >> 8) & 0xFF) / 255.0f;
-            tempColorMod[2] = (rgb & 0xFF) / 255.0f;
-            tempColorMod[3] = vCfg.enchantGlintIntensity;
-            blendMode = VulkanGraphicsPipeline.BLEND_ADDITIVE;
-            // Re-use unused alphaCutout push slot to carry independent virtual glint resolution (512..2048)
-            alphaCutout = (float) vCfg.resolveEnchantGlintResolution();
-        } else {
-            if (guiItemPbrActive && shaderMode == 0 && effectiveTexId > 0) {
-                shaderMode = 5; // Inventory 2D/3D Item IBL + GGX PBR shading
-            }
-            if (shaderMode != 0 || blendMode == VulkanGraphicsPipeline.BLEND_ADDITIVE) {
-                alphaCutout = 0.002f;
-            } else if (!stateBlendEnabled && stateDepthWrite) {
-                // Cutout blocks (leaves/grass/crops) drawn opaque with depth write use 0.5 cutout threshold
-                alphaCutout = 0.5f;
-            } else {
-                alphaCutout = 0.004f;
-            }
-        }
-
-        int stateKey = VulkanGraphicsPipeline.makeStateKey(
-                blendMode, stateDepthTest, stateDepthWrite, stateDepthCompareOp, statePolygonOffset
-        );
-        byte flags = recordingVertexBuffer ? BATCH_FLAG_VERTEX_BUFFER : (byte) 0;
-        if (!guiItemPbrActive && (worldRenderPhase
-                || net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.getInstance().isWorldOrViewmodelActive())) {
-            flags |= BATCH_FLAG_WORLD_OR_VIEWMODEL;
-        }
-        int targetFboTex = VulkanGlBridge.getActiveOffscreenColorTexId();
-        appendOrCoalesceBatch(firstIndex, indexCount, 0, tempMvp, tempColorMod,
-                effectiveTexId, stateKey, shaderMode, alphaCutout, flags, targetFboTex);
-    }
+    private long lastDrawnDiagLogNanos = 0L;
 
     private void appendOrCoalesceBatch(int firstIndex, int indexCount, int vertexOffset,
                                        float[] mvp16, float[] colorMod4, int textureId,
@@ -893,6 +813,90 @@ public final class VulkanDrawBridge {
         return added;
     }
     private long lastGlitchDiagLogNanos = 0L;
+
+    private void recordBatchInternal(int firstIndex, int indexCount, Object mvp, int effectiveTexId) {
+        if (indexCount <= 0) return;
+        rawRecordedDrawsThisFrame++;
+        MklMath.extractMatrix4x4ColMajorInto(mvp, tempRawMvp);
+        GpuDataVectorAccelerator.multiplyMat4ColumnMajor(VK_Z_REMAP_COL, 0, tempRawMvp, 0, tempMvp, 0);
+
+        tempColorMod[0] = 1.0f;
+        tempColorMod[1] = 1.0f;
+        tempColorMod[2] = 1.0f;
+        tempColorMod[3] = 1.0f;
+        try {
+            float[] sc = com.mojang.blaze3d.systems.RenderSystem.getShaderColor();
+            if (sc != null && sc.length >= 4) {
+                tempColorMod[0] = sc[0];
+                tempColorMod[1] = sc[1];
+                tempColorMod[2] = sc[2];
+                tempColorMod[3] = sc[3];
+            }
+        } catch (Throwable ignored) {}
+
+        int blendMode;
+        if (!stateBlendEnabled) {
+            blendMode = VulkanGraphicsPipeline.BLEND_NONE;
+        } else if (stateAdditiveBlend) {
+            blendMode = VulkanGraphicsPipeline.BLEND_ADDITIVE;
+        } else {
+            blendMode = VulkanGraphicsPipeline.BLEND_ALPHA;
+        }
+
+        int shaderMode = net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager
+                .getInstance().resolveShaderMode(effectiveTexId);
+        // Route Minecraft's PNG enchantment glint passes to our procedural Storm-Vortex Electric Glint (shaderMode = 6)
+        boolean isGlintPass = (shaderMode == 6);
+        if (!isGlintPass) {
+            try {
+                var activeShader = com.mojang.blaze3d.systems.RenderSystem.getShader();
+                if (activeShader != null && activeShader.getName() != null
+                        && activeShader.getName().toLowerCase(java.util.Locale.ROOT).contains("glint")) {
+                    isGlintPass = true;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        float alphaCutout;
+        if (isGlintPass) {
+            shaderMode = 6;
+            var vCfg = net.chiretallyn.jing_zero.ui.video.JZVideoConfig.getInstance();
+            int rgb = vCfg.resolveEnchantGlintRgb();
+            tempColorMod[0] = ((rgb >> 16) & 0xFF) / 255.0f;
+            tempColorMod[1] = ((rgb >> 8) & 0xFF) / 255.0f;
+            tempColorMod[2] = (rgb & 0xFF) / 255.0f;
+            tempColorMod[3] = vCfg.enchantGlintIntensity;
+            blendMode = VulkanGraphicsPipeline.BLEND_ADDITIVE;
+            // Re-use unused alphaCutout push slot to carry independent virtual glint resolution (512..2048)
+            alphaCutout = (float) vCfg.resolveEnchantGlintResolution();
+        } else {
+            if (guiItemPbrActive && shaderMode == 0 && effectiveTexId > 0) {
+                shaderMode = 5; // Inventory 2D/3D Item IBL + GGX PBR shading
+            }
+            if (shaderMode != 0 || blendMode == VulkanGraphicsPipeline.BLEND_ADDITIVE) {
+                alphaCutout = 0.002f;
+            } else if (!stateBlendEnabled && stateDepthWrite) {
+                // Cutout blocks (leaves/grass/crops) drawn opaque with depth write use 0.5 cutout threshold
+                alphaCutout = 0.5f;
+            } else {
+                alphaCutout = 0.004f;
+            }
+        }
+
+        int stateKey = VulkanGraphicsPipeline.makeStateKey(
+                blendMode, stateDepthTest, stateDepthWrite, stateDepthCompareOp, statePolygonOffset
+        );
+        byte flags = recordingVertexBuffer ? BATCH_FLAG_VERTEX_BUFFER : (byte) 0;
+        if (guiItemPbrActive) {
+            flags |= BATCH_FLAG_GUI_ITEM;
+        } else if (worldRenderPhase
+                || net.chiretallyn.jing_zero.entity.GpuEntityModelCompiler.getInstance().isWorldOrViewmodelActive()) {
+            flags |= BATCH_FLAG_WORLD_OR_VIEWMODEL;
+        }
+        int targetFboTex = VulkanGlBridge.getActiveOffscreenColorTexId();
+        appendOrCoalesceBatch(firstIndex, indexCount, 0, tempMvp, tempColorMod,
+                effectiveTexId, stateKey, shaderMode, alphaCutout, flags, targetFboTex);
+    }
     private int glitchDiagSuppressedCount = 0;
 
     /**
@@ -1179,6 +1183,41 @@ public final class VulkanDrawBridge {
     }
 
     /**
+     * Checks whether a recorded 2D batch lies completely inside the bottom hotbar/offhand band
+     * (Vulkan NDC y in [-1.1, -0.60], where y=+1 is top and y=-1 is bottom of the viewport).
+     */
+    private boolean isBatchInBottomHotbarBand(int batchIdx) {
+        int idxCount = batchIndexCount[batchIdx];
+        if (idxCount < 3 || mappedVertices == null || mappedIndices == null) return false;
+        int firstIdx = batchFirstIndex[batchIdx];
+        int baseVert = batchVertexOffset[batchIdx];
+        int mBase = batchIdx * 16;
+        float m10 = batchMvp16[mBase + 1], m11 = batchMvp16[mBase + 5], m12 = batchMvp16[mBase + 9], m13 = batchMvp16[mBase + 13];
+        float m30 = batchMvp16[mBase + 3], m31 = batchMvp16[mBase + 7], m32 = batchMvp16[mBase + 11], m33 = batchMvp16[mBase + 15];
+        int step = Math.max(1, idxCount / 16);
+        int valid = 0;
+        float maxY = Float.NEGATIVE_INFINITY;
+        long maxVerts = activeVertexBufferCapacity / 36L;
+        long maxIdxs = activeIndexBufferCapacity / 4L;
+        for (int k = 0; k < idxCount; k += step) {
+            long iPos = (long) firstIdx + k;
+            if (iPos < 0 || iPos >= maxIdxs) break;
+            long vi = (long) mappedIndices.get(ValueLayout.JAVA_INT, iPos * 4L) + baseVert;
+            if (vi < 0 || vi >= maxVerts) continue;
+            long vOff = vi * 36L;
+            float x = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff);
+            float y = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 4L);
+            float z = mappedVertices.get(ValueLayout.JAVA_FLOAT, vOff + 8L);
+            float cw = m30 * x + m31 * y + m32 * z + m33;
+            if (Math.abs(cw) < 1e-5f) continue;
+            float ny = (m10 * x + m11 * y + m12 * z + m13) / cw;
+            if (ny > maxY) maxY = ny;
+            valid++;
+        }
+        return valid >= 3 && maxY <= -0.60f;
+    }
+
+    /**
      * Estimates screen-space NDC bounding span [spanX, spanY] (2.0 = full viewport width/height)
      * for a recorded draw batch using its MVP matrix and up to 16 sampled vertices.
      */
@@ -1429,6 +1468,11 @@ public final class VulkanDrawBridge {
                 int lastScX = 0, lastScY = 0, lastScW = width, lastScH = height;
                 int diagBlockAtlasId = texMgr.getBlockAtlasTextureId();
                 boolean inGuiScreen = (mcSafe != null && mcSafe.screen != null);
+                long nowDiagNs = System.nanoTime();
+                boolean logTopDrawnNow = rtActive && !ss.isComputePtActiveMode() && inWorldNow && !inGuiScreen
+                        && (nowDiagNs - lastDrawnDiagLogNanos >= 2_000_000_000L);
+                int topTex0 = 0, topMode0 = 0, topIdx0 = 0;
+                float topCov0 = 0f;
                 for (int b = 0; b < batchCount; b++) {
                     if (batchTargetFboTexId[b] > 0) {
                         continue;
@@ -1483,27 +1527,50 @@ public final class VulkanDrawBridge {
                             }
                             continue;
                         }
-                        if (texId > 0 && texId == diagBlockAtlasId) {
-                            // Unconditionally block stray block-atlas draws originating from 3D world/viewmodel passes in HWRT.
+                        boolean isBlockAtlasTex = (texId > 0 && texId == diagBlockAtlasId);
+                        boolean isKtx2SliceTex = (texId >= net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.KTX2_SLICE_TEX_BASE_ID
+                                && texId < net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.SKIA_IMAGE_TEX_BASE_ID);
+                        if (isBlockAtlasTex || isKtx2SliceTex) {
+                            // Unconditionally block stray block-atlas AND 2D KTX2 slice draws originating from 3D world/viewmodel passes in HWRT.
                             if ((bFlags & BATCH_FLAG_WORLD_OR_VIEWMODEL) != 0) {
                                 glitchDiagSuppressedCount++;
                                 if (canLogGlitchDiag()) {
-                                    GLITCH_DIAG_LOGGER.warn("[GlitchDiag] WORLD_BLOCK_ATLAS_FLASH_BLOCKED texId={} idxCount={} flags=0x{} sMode={} totalBlocked={}",
-                                            texId, batchIndexCount[b], Integer.toHexString(bFlags & 0xFF), sMode, glitchDiagSuppressedCount);
+                                    GLITCH_DIAG_LOGGER.warn("[GlitchDiag] WORLD_TEX_FLASH_BLOCKED texId={} ktx2={} idxCount={} flags=0x{} sMode={} totalBlocked={}",
+                                            texId, isKtx2SliceTex, batchIndexCount[b], Integer.toHexString(bFlags & 0xFF), sMode, glitchDiagSuppressedCount);
                                 }
                                 continue;
                             }
                             float cov = estimateBatchNdcCoverage(b);
-                            // Hotbar/inventory icons cover tiny screen fractions; block anything larger during live HWRT.
-                            float maxAllowedAtlasCov = inGuiScreen ? 0.08f : 0.025f;
-                            if (cov > maxAllowedAtlasCov) {
+                            float maxAllowedCov = inGuiScreen ? 0.055f : 0.015f;
+                            boolean outsideHotbar = (!inGuiScreen && !isBatchInBottomHotbarBand(b));
+                            if (cov > maxAllowedCov || outsideHotbar) {
                                 glitchDiagSuppressedCount++;
                                 if (canLogGlitchDiag()) {
-                                    GLITCH_DIAG_LOGGER.warn("[GlitchDiag] BLOCK_ATLAS_FLASH_BLOCKED texId={} cov={} idxCount={} flags=0x{} sMode={} inGui={} totalBlocked={}",
-                                            texId, String.format("%.2f", cov), batchIndexCount[b],
+                                    GLITCH_DIAG_LOGGER.warn("[GlitchDiag] ATLAS_OR_KTX2_FLASH_BLOCKED texId={} ktx2={} cov={} outsideHotbar={} idxCount={} flags=0x{} sMode={} inGui={} totalBlocked={}",
+                                            texId, isKtx2SliceTex, String.format("%.3f", cov), outsideHotbar, batchIndexCount[b],
                                             Integer.toHexString(bFlags & 0xFF), sMode, inGuiScreen, glitchDiagSuppressedCount);
                                 }
                                 continue;
+                            }
+                        } else if (!inGuiScreen && texId > 0
+                                && texId != net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.RT_COMPOSITE_TEX_ID
+                                && texId != net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.MOON_CUSTOM_TEX_ID
+                                && texId < net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.SKIA_GANESH_OVERLAY_TEX_BASE) {
+                            float cov = estimateBatchNdcCoverage(b);
+                            if (cov > 0.16f) {
+                                glitchDiagSuppressedCount++;
+                                if (canLogGlitchDiag()) {
+                                    GLITCH_DIAG_LOGGER.warn("[GlitchDiag] OVERSIZED_TEX_FLASH_BLOCKED texId={} cov={} idxCount={} flags=0x{} sMode={} totalBlocked={}",
+                                            texId, String.format("%.3f", cov), batchIndexCount[b],
+                                            Integer.toHexString(bFlags & 0xFF), sMode, glitchDiagSuppressedCount);
+                                }
+                                continue;
+                            }
+                            if (logTopDrawnNow && cov > topCov0) {
+                                topCov0 = cov;
+                                topTex0 = texId;
+                                topMode0 = sMode;
+                                topIdx0 = batchIndexCount[b];
                             }
                         }
                         if (!inGuiScreen && texId == 0 && (bFlags & BATCH_FLAG_WORLD_OR_VIEWMODEL) != 0 && batchIndexCount[b] >= 6) {
@@ -1609,6 +1676,12 @@ public final class VulkanDrawBridge {
 
                     VulkanFastCmd.cmdDrawIndexed(cmdAddr, batchIndexCount[b], 1, batchFirstIndex[b], batchVertexOffset[b], 0);
                     emittedDrawCalls++;
+                }
+
+                if (logTopDrawnNow && topTex0 > 0) {
+                    lastDrawnDiagLogNanos = nowDiagNs;
+                    GLITCH_DIAG_LOGGER.info("[GlitchDiag-TopInWorld2D] texId={} sMode={} cov={} idxCount={} suppressedTotal={}",
+                            topTex0, topMode0, String.format("%.3f", topCov0), topIdx0, glitchDiagSuppressedCount);
                 }
 
                 // Restore full-viewport scissor before fullscreen offscreen / Skia overlay composites

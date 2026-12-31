@@ -97,7 +97,7 @@ void main() {
     bool isFoliageMat = !mat.isWater && !isGlass
             && isBotanicalFoliageSurface(mat.albedo, mat.metalness, mat.roughness, pbrFlags, isEntityPart);
     if (isFoliageMat) {
-        mat.roughness = clamp(min(mat.roughness, 0.34), 0.18, 0.38);
+        mat.roughness = clamp(min(mat.roughness, 0.30), 0.14, 0.34);
     }
 
     // -------------------------------------------------------------------------
@@ -572,13 +572,13 @@ void main() {
             }
             float cSat = max(glassTint.r, max(glassTint.g, glassTint.b)) - min(glassTint.r, min(glassTint.g, glassTint.b));
             // When stained glass transmits chromatic light, let tinted rays pass clearly through the glass!
-            float effVis = (cSat > 0.12) ? max(cVis, 0.92) : cVis;
+            float effVis = (cSat > 0.10) ? max(cVis, 0.94) : cVis;
             if (effVis <= 0.01) continue;
 
             float normD = distC / cRad;
             float winC = max(0.0, 1.0 - normD * normD);
-            float attC = (winC * winC) / (0.40 + d2C * 0.14);
-            vec3 lCol = camera.dynLightColPow[ci].rgb * glassTint * (camera.dynLightColPow[ci].w * (cSat > 0.12 ? 1.85 : 1.0));
+            float attC = (winC * winC) / (0.32 + d2C * 0.11);
+            vec3 lCol = camera.dynLightColPow[ci].rgb * glassTint * (camera.dynLightColPow[ci].w * (cSat > 0.10 ? 2.15 : 1.15));
             coloredDynLight += mat.albedo * kD_local * (1.0 / PI) * lCol * (attC * ndlC * effVis * mix(0.65, 1.0, mat.ao));
             if (isFoliageMat) {
                 foliageDynTrans += evaluateAaaFoliageLightTrans(shadingN, V, Lc, mat.albedo, lCol * (attC * effVis), 0.72) * 0.72;
@@ -602,8 +602,8 @@ void main() {
             }
         }
     }
-    // Suppress vanilla yellow blockLight wash wherever true ray-traced colored light dominates!
-    float yellowKeep = mix(1.0, 0.08, coloredCoverage);
+    // Suppress vanilla Manhattan-diamond blockLight wash wherever real radial inverse-square RT lights are active!
+    float yellowKeep = mix(0.30, 0.0, coloredCoverage);
     vec3 torchLight = (torchDiffuse + torchSpec) * yellowKeep
             + evaluateHeldItemLight(worldPos, shadingN, V, mat.albedo, mat.roughness, mat.metalness, mat.ao) * surfaceDiffuseScale
             + min(coloredDynLight, vec3(24.0)) * surfaceDiffuseScale;

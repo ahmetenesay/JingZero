@@ -1,6 +1,7 @@
 {
   "required": true,
   "minVersion": "0.8.7",
+  "priority": 100000,
     "package": "net.chiretallyn.jing_zero.forge.mixin",
   "plugin": "net.chiretallyn.jing_zero.forge.mixin.JingZeroMixinPlugin",
   "compatibilityLevel": "JAVA_25",

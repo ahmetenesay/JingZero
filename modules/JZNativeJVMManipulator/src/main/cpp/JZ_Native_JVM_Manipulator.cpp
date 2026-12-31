@@ -15,6 +15,7 @@
 #include <jvmti.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -27,6 +28,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #ifdef _WIN32
@@ -123,9 +125,13 @@ struct JZAgentState {
     std::vector<unsigned char> earlyDisplayClassBytes;
     std::mutex securityMutex;
     std::unordered_map<std::string, std::vector<unsigned char>> protectedClassSnapshots;
+    std::unordered_set<std::string> sealedMixinTargets;
+    std::unordered_map<std::string, std::vector<unsigned char>> sealedMixinSnapshots;
+    std::atomic<int> blockedMixinTamperCount{0};
     std::vector<std::string> pendingSecurityEvents;
     char quarantineRoot[512]{};
     bool hardKillOnCritical = true;
+    bool mixinSealEnabled = true;
 #ifdef _WIN32
     NativeWinAmsi winAmsi;
 #endif
@@ -186,6 +192,10 @@ bool isProtectedJingZeroSecurityClass(std::string_view name) {
         || startsWith(name, "net/chiretallyn/amsi/")
         || startsWith(name, "net/chiretallyn/jing_zero/ui/security/")
         || name == "net/chiretallyn/jing_zero/safety/NaNForbidEngine";
+}
+
+bool isSealedJingZeroEngineOrMixinClass(std::string_view name) {
+    return startsWith(name, "net/chiretallyn/");
 }
 
 bool isBootstrapCorePrefix(std::string_view name) {
@@ -866,6 +876,55 @@ void JNICALL OnClassFileLoadHook(
             return;
         }
 
+        // 2b. JZNJVMM Mixin Sealing: lock JingZero mixin/engine classes AND registered patched vanilla targets.
+        // Any post-load retransformation, late ASM agent, or unauthorized bytecode swap is restored cleanly
+        // to JingZero's canonical bytecode snapshot without crashing benign mods.
+        if (gState->mixinSealEnabled) {
+            bool shouldSeal = isSealedJingZeroEngineOrMixinClass(svName);
+            std::vector<unsigned char> canonicalMixinCopy;
+            bool mixinTamper = false;
+            std::string sealKey(svName);
+            {
+                std::lock_guard<std::mutex> lock(gState->securityMutex);
+                if (!shouldSeal && gState->sealedMixinTargets.find(sealKey) != gState->sealedMixinTargets.end()) {
+                    shouldSeal = true;
+                }
+                if (shouldSeal) {
+                    auto it = gState->sealedMixinSnapshots.find(sealKey);
+                    if (it == gState->sealedMixinSnapshots.end() && class_being_redefined == nullptr) {
+                        gState->sealedMixinSnapshots.emplace(
+                            sealKey, std::vector<unsigned char>(class_data, class_data + class_data_len));
+                    } else if (it != gState->sealedMixinSnapshots.end()) {
+                        const auto& orig = it->second;
+                        if (class_being_redefined != nullptr
+                                || orig.size() != static_cast<size_t>(class_data_len)
+                                || std::memcmp(orig.data(), class_data, orig.size()) != 0) {
+                            canonicalMixinCopy = orig;
+                            mixinTamper = true;
+                        }
+                    }
+                }
+            }
+            if (mixinTamper && !canonicalMixinCopy.empty()) {
+                unsigned char* restored = nullptr;
+                const jint origLen = static_cast<jint>(canonicalMixinCopy.size());
+                if (jvmti->Allocate(origLen, &restored) == JVMTI_ERROR_NONE && restored != nullptr) {
+                    std::memcpy(restored, canonicalMixinCopy.data(), canonicalMixinCopy.size());
+                    *new_class_data_len = origLen;
+                    *new_class_data = restored;
+                }
+                const int totalBlocked = gState->blockedMixinTamperCount.fetch_add(1, std::memory_order_relaxed) + 1;
+                gState->pushSecurityEvent(
+                    "HIGH",
+                    sealKey,
+                    "JZNJVMM Mixin Seal blocked retransformation/overwrite on sealed class",
+                    "Restored canonical JingZero-patched bytecode (totalBlocked=" + std::to_string(totalBlocked) + ").");
+            }
+            if (shouldSeal) {
+                return;
+            }
+        }
+
         // Skip only genuine JDK bootstrap classes (loader == nullptr); spoofed net/minecraft/* or org/apache/*
         // loaded by non-bootstrap classloaders still go through fast dropper/AMSI inspection!
         if (loader == nullptr && isBootstrapCorePrefix(svName)) {
@@ -1015,6 +1074,7 @@ JNIEXPORT jint JNICALL Agent_OnLoad(JavaVM* vm, char* options, void* /*reserved*
 
     auto state = std::make_unique<JZAgentState>();
     state->hardKillOnCritical = (parseOptionValue(options, "hardkill") != "off");
+    state->mixinSealEnabled = (parseOptionValue(options, "mixinseal") != "off");
     std::string gameDirOpt = parseOptionValue(options, "gamedir");
     if (!gameDirOpt.empty()) {
         writePathJoin(state->quarantineRoot, sizeof(state->quarantineRoot), gameDirOpt.c_str(), "jingzero_security_quarantine");
@@ -1116,6 +1176,42 @@ JNIEXPORT jobjectArray JNICALL Java_net_chiretallyn_jing_1zero_safety_security_R
         }
     }
     return arr;
+}
+
+JNIEXPORT void JNICALL Java_net_chiretallyn_jing_1zero_safety_security_RuntimeExecutionGuard_registerSealedMixinTarget(
+    JNIEnv* env, jclass /*clazz*/, jstring internalClassName) {
+    if (!gState || env == nullptr || internalClassName == nullptr) {
+        return;
+    }
+    const char* utf = env->GetStringUTFChars(internalClassName, nullptr);
+    if (utf == nullptr) {
+        return;
+    }
+    std::string normalized(utf);
+    env->ReleaseStringUTFChars(internalClassName, utf);
+    if (normalized.empty()) {
+        return;
+    }
+    std::replace(normalized.begin(), normalized.end(), '.', '/');
+    std::lock_guard<std::mutex> lock(gState->securityMutex);
+    gState->sealedMixinTargets.insert(std::move(normalized));
+}
+
+JNIEXPORT jint JNICALL Java_net_chiretallyn_jing_1zero_safety_security_RuntimeExecutionGuard_getSealedMixinClassCount(
+    JNIEnv* /*env*/, jclass /*clazz*/) {
+    if (!gState) {
+        return 0;
+    }
+    std::lock_guard<std::mutex> lock(gState->securityMutex);
+    return static_cast<jint>(gState->sealedMixinSnapshots.size() + gState->protectedClassSnapshots.size());
+}
+
+JNIEXPORT jint JNICALL Java_net_chiretallyn_jing_1zero_safety_security_RuntimeExecutionGuard_getBlockedMixinTamperCount(
+    JNIEnv* /*env*/, jclass /*clazz*/) {
+    if (!gState) {
+        return 0;
+    }
+    return static_cast<jint>(gState->blockedMixinTamperCount.load(std::memory_order_relaxed));
 }
 
 } // extern "C"

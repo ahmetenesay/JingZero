@@ -161,5 +161,11 @@ public final class JingZeroMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public void postApply(String targetClassName, ClassNode targetClass, String mixinClassName, IMixinInfo mixinInfo) {
+        if (targetClassName != null && !targetClassName.isEmpty()) {
+            try {
+                net.chiretallyn.jing_zero.safety.security.RuntimeExecutionGuard.sealMixinTargetClass(targetClassName);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 }

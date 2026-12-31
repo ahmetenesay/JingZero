@@ -425,6 +425,73 @@ layout (binding = 22, set = 0) uniform sampler3D openVklVolumeSampler;
 layout (binding = 23, set = 0) uniform sampler2DShadow sunShadowMapSampler;
 // Seamless 4K Nether Panorama Skybox (Set 0, Binding 24)
 layout (binding = 24, set = 0) uniform sampler2D skyboxNetherSampler;
+// Dedicated Linear PBR G-Buffer Outputs for NVIDIA Streamline DLSS Ray Reconstruction (Set 0, Bindings 25..28)
+layout (binding = 25, set = 0, rgba16f) uniform image2D imgDlssDiffuseAlbedo;
+layout (binding = 26, set = 0, rgba16f) uniform image2D imgDlssSpecularAlbedo;
+layout (binding = 27, set = 0, rgba16f) uniform image2D imgDlssNormalRoughness;
+layout (binding = 28, set = 0, r32f)    uniform image2D imgDlssSpecHitDist;
+
+// Shared AAA Thin-Walled Foliage BSDF helpers (used by BOTH 04_terrain_pbr.rchit AND primary_raygen_impl.glsl Hybrid Meshlet G-Buffer!)
+vec3 evaluateBeerLambertChlorophyllTint(vec3 albedo, float opticalDepth) {
+    float maxC = max(albedo.r, max(albedo.g, albedo.b));
+    float minC = min(albedo.r, min(albedo.g, albedo.b));
+    float sat = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
+    float greenBias = smoothstep(0.92, 1.14, albedo.g / max(max(albedo.r, albedo.b), 0.02));
+    vec3 chloroAbsorb = exp(-opticalDepth * vec3(1.52, 0.30, 2.28));
+    vec3 leafGreen = max(albedo, vec3(0.03, 0.08, 0.02)) * chloroAbsorb * 2.25;
+    vec3 petalTrans = pow(clamp(albedo, vec3(0.04), vec3(1.0)), vec3(1.0 + opticalDepth * 0.38)) * mix(vec3(1.0), vec3(1.18, 1.12, 1.02), clamp(sat, 0.0, 1.0));
+    return clamp(mix(petalTrans, leafGreen, greenBias), vec3(0.0), vec3(1.75));
+}
+
+float evaluateHenyeyGreensteinFoliage(float cosTheta, float g) {
+    float g2 = g * g;
+    float denom = max(0.08, 1.0 + g2 - 2.0 * g * cosTheta);
+    return clamp((1.0 - g2) / (4.0 * PI * denom * sqrt(denom)), 0.0, 2.6);
+}
+
+vec3 evaluateAaaFoliageLightTrans(vec3 N, vec3 V, vec3 L, vec3 albedo, vec3 lightColor, float opticalDepth) {
+    float hg = evaluateHenyeyGreensteinFoliage(clamp(dot(-V, L), -1.0, 1.0), 0.62);
+    float backWrap = clamp((dot(-N, L) + 0.55) / 1.55, 0.0, 1.0);
+    float frontWrap = clamp((dot(N, L) + 0.35) / 1.35, 0.0, 1.0);
+    float phase = clamp(hg * 0.68 + backWrap * 0.55 + frontWrap * 0.18, 0.0, 2.4);
+    vec3 tint = evaluateBeerLambertChlorophyllTint(albedo, opticalDepth);
+    return tint * lightColor * (phase * (1.0 / PI));
+}
+
+vec3 evaluateAaaFoliageCuticleSpec(vec3 N, vec3 V, vec3 L, float cuticleRough, vec3 lightColor) {
+    float NdotL = max(0.0, dot(N, L));
+    if (NdotL <= 0.001) return vec3(0.0);
+    float NdotV = max(0.02, dot(N, V));
+    vec3 H = normalize(V + L);
+    float NdotH = max(0.0, dot(N, H));
+    float VdotH = max(0.0, dot(V, H));
+    float a = clamp(cuticleRough, 0.14, 0.38);
+    a *= a;
+    float a2 = max(1e-4, a * a);
+    float den = NdotH * NdotH * (a2 - 1.0) + 1.0;
+    float D = a2 / (PI * den * den + 1e-5);
+    float F = 0.055 + 0.945 * jzPow5(clamp(1.0 - VdotH, 0.0, 1.0));
+    float gV = NdotL * sqrt((-NdotV * a2 + NdotV) * NdotV + a2);
+    float gL = NdotV * sqrt((-NdotL * a2 + NdotL) * NdotL + a2);
+    float G = 0.5 / max(gV + gL, 1e-5);
+    return lightColor * min(D * F * G * NdotL * 1.25, 3.8);
+}
+
+vec3 evaluateAaaFoliageSkyCanopy(vec3 N, vec3 V, vec3 albedo, vec3 skyZenith, vec3 skyHorizon, float skyLightNorm, float envAmbient, float cuticleRough) {
+    vec3 R = reflect(-V, N);
+    float ndv = max(0.03, dot(N, V));
+    float fresnel = 0.055 + (1.0 - 0.055) * jzPow5(clamp(1.0 - ndv, 0.0, 1.0));
+    vec3 reflSky = mix(skyHorizon * 0.85, skyZenith * 1.35, clamp(R.y * 0.55 + 0.45, 0.0, 1.0)) * max(0.26, envAmbient);
+    float skyOpen = max(skyLightNorm * skyLightNorm, 0.08);
+    vec3 cuticleRefl = reflSky * (fresnel * mix(1.25, 0.45, clamp((cuticleRough - 0.14) / 0.24, 0.0, 1.0)) * skyOpen);
+    float upLook = smoothstep(-0.25, 0.70, -V.y);
+    float underLeafFace = smoothstep(-0.55, 0.45, -N.y);
+    float canopySky = max(skyLightNorm, 0.26);
+    vec3 overheadSky = mix(skyHorizon * 0.80, skyZenith * 1.45, clamp(0.45 + upLook * 0.55, 0.0, 1.0)) * max(0.30, envAmbient);
+    vec3 chloroTint = evaluateBeerLambertChlorophyllTint(albedo, 0.74);
+    vec3 underCanopyGlow = chloroTint * overheadSky * (canopySky * (0.20 + 0.72 * upLook + 0.34 * underLeafFace) * 0.78);
+    return cuticleRefl + underCanopyGlow;
+}
 
 // Evaluates Hardware-Rasterized 1K..8K Sun/Moon Shadow Map via native TMU Hardware PCF (0 RT rays!).
 // camera.sunShadowParams.x: 0.0 = off, 1.0 = Sun shadow map (day), 2.0 = Moon shadow map (night).

@@ -25,10 +25,52 @@ public final class RuntimeExecutionGuard {
     private RuntimeExecutionGuard() {
     }
 
-    // Optional JNI bridge hooks populated when -agentlib:jz_jvm_manipulator is active
+    // Optional JNI bridge hooks populated when -agentpath:jz_jvm_manipulator is active
     private static native boolean isJvmtiShieldActive();
 
     private static native String[] pollNativeSecurityEvents();
+
+    private static native void registerSealedMixinTarget(String internalClassName);
+
+    private static native int getSealedMixinClassCount();
+
+    private static native int getBlockedMixinTamperCount();
+
+    /**
+     * Registers a JingZero-patched Mixin target class with JZNJVMM so its canonical bytecode
+     * is snapshotted at first JVM load and protected against subsequent retransformation/tampering.
+     */
+    public static void sealMixinTargetClass(String className) {
+        if (className == null || className.isEmpty() || !checkJvmtiShieldActive()) {
+            return;
+        }
+        try {
+            registerSealedMixinTarget(className.replace('.', '/'));
+        } catch (UnsatisfiedLinkError | SecurityException ignored) {
+        }
+    }
+
+    public static int getSealedClassCount() {
+        if (!checkJvmtiShieldActive()) {
+            return 0;
+        }
+        try {
+            return getSealedMixinClassCount();
+        } catch (UnsatisfiedLinkError | SecurityException ignored) {
+            return 0;
+        }
+    }
+
+    public static int getBlockedTamperCount() {
+        if (!checkJvmtiShieldActive()) {
+            return 0;
+        }
+        try {
+            return getBlockedMixinTamperCount();
+        } catch (UnsatisfiedLinkError | SecurityException ignored) {
+            return 0;
+        }
+    }
 
     public static boolean checkJvmtiShieldActive() {
         if (!jvmtiBridgeChecked) {

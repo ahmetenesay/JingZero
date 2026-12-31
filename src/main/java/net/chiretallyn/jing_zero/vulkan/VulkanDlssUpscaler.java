@@ -59,7 +59,12 @@ public final class VulkanDlssUpscaler {
     private static final int SL_BUFFER_MOTION_VECTORS = 1;
     private static final int SL_BUFFER_SCALING_INPUT_COLOR = 3;
     private static final int SL_BUFFER_SCALING_OUTPUT_COLOR = 4;
+    private static final int SL_BUFFER_NORMALS = 5;                  // Required fallback tag in Streamline 2.14.16 sl.dlss_d
+    private static final int SL_BUFFER_ALBEDO = 7;                   // Linear diffuse albedo
+    private static final int SL_BUFFER_SPECULAR_ALBEDO = 8;          // Linear EnvBRDFApprox2 specular albedo
+    private static final int SL_BUFFER_NORMAL_ROUGHNESS = 14;        // Packed world normal.xyz + linear roughness.w
     private static final int SL_BUFFER_BIAS_CURRENT_COLOR_HINT = 29;
+    private static final int SL_BUFFER_SPECULAR_HIT_DISTANCE = 42;   // Specular ray hit distance (R32_SFLOAT)
 
     // Exact official NVIDIA Streamline StructType GUID tails
     private static final byte[] UUID_PREFERENCES = {(byte) 0x8d, (byte) 0xa1, (byte) 0x67, (byte) 0x16, (byte) 0xd8, (byte) 0x79, (byte) 0xfb, (byte) 0x14};
@@ -105,6 +110,9 @@ public final class VulkanDlssUpscaler {
     private MethodHandle mhInterposerDestroySwapchain = null;
     private boolean dlssRrFallbackToSr = false;
     private boolean dlssRrFallbackLogged = false;
+    private boolean dlssRrSuccessLogged = false;
+    private boolean dlssRrActiveLastFrame = false;
+    private MethodHandle mhDlssdSetOptions = null;
     private Arena slCallbackArena = null;
     private boolean slVerboseLogs = false;
 
@@ -188,6 +196,12 @@ public final class VulkanDlssUpscaler {
             float deepDvcSatBoost,
             float nisSharpness) {
         this.cfgRayReconstruction = rayReconstruction;
+        if (!rayReconstruction) {
+            this.dlssRrActiveLastFrame = false;
+        } else {
+            this.dlssRrFallbackToSr = false;
+            this.dlssRrFallbackLogged = false;
+        }
         this.cfgFrameGenMode = Math.max(0, Math.min(1, frameGenMode));
         this.cfgDeepDvcEnabled = deepDvcEnabled;
         this.cfgDeepDvcIntensity = Math.max(0.0f, Math.min(1.0f, deepDvcIntensity));
@@ -899,9 +913,16 @@ public final class VulkanDlssUpscaler {
                 sl_DLSSDOptions.preExposure(rrOpts, 1.0f);
                 sl_DLSSDOptions.exposureScale(rrOpts, 1.0f);
                 sl_DLSSDOptions.colorBuffersHDR(rrOpts, DLSS.sl_Boolean_eTrue());
+                sl_DLSSDOptions.normalRoughnessMode(rrOpts, 1 /* sl::DLSSDNormalRoughnessMode::ePacked */);
+                sl_DLSSDOptions.alphaUpscalingEnabled(rrOpts, DLSS.sl_Boolean_eFalse());
+                writeIdentity4x4(sl_DLSSDOptions.worldToCameraView(rrOpts));
+                writeIdentity4x4(sl_DLSSDOptions.cameraViewToWorld(rrOpts));
                 int rrRes = invokeFeatureSetOptions2(DLSS.SL_FEATURE_DLSS_RR(), "slDLSSDSetOptions", vp, rrOpts, arena);
                 if (rrRes != SL_RESULT_OK) {
                     LOGGER.warn("[VulkanDlssUpscaler] slDLSSDSetOptions returned {} ({}).", rrRes, describeSlResult(rrRes));
+                } else {
+                    LOGGER.info("[VulkanDlssUpscaler] slDLSSDSetOptions succeeded (0 / eOk, out={}x{}, mode={}, normalRoughnessMode=ePacked).",
+                            activeOutW, activeOutH, cfgRayReconstruction ? activeMode : 0);
                 }
             }
             if (dlssGLoaded) {
@@ -1065,6 +1086,14 @@ public final class VulkanDlssUpscaler {
                 jitterX, jitterY, reset, fovYRad, -1);
     }
 
+    public boolean shouldUseRayReconstruction() {
+        return cfgRayReconstruction && dlssRrSupported && dlssRrLoaded && !dlssRrFallbackToSr && slInitialized && vulkanBound && !evaluateFailed;
+    }
+
+    public boolean isDlssRrActive() {
+        return dlssRrActiveLastFrame;
+    }
+
     public synchronized boolean execute(
             MemorySegment cmd,
             MemorySegment colorImg, MemorySegment colorView, long colorMem, int renderW, int renderH, int colorFmt, int colorMipLevels,
@@ -1075,22 +1104,70 @@ public final class VulkanDlssUpscaler {
             float[] projCol, float[] projInvCol,
             float[] clipToPrevClipCol, float[] prevClipToClipCol, float[] viewInvCol,
             float jitterX, float jitterY, boolean reset, float fovYRad, int logicalFrameId) {
-        // DLSS-RR (feature=1001) requires full kBufferTypeAlbedo + kBufferTypeNormalRoughness G-Buffer tags
-        // (SlProbe5: returns error 20 without them). Route directly to DLSS Super Resolution (feature=0) until
-        // full G-Buffer tags are wired so zero error/fallback churn occurs.
-        if (cfgRayReconstruction && dlssRrSupported && !dlssRrFallbackLogged) {
-            dlssRrFallbackLogged = true;
-            dlssRrFallbackToSr = true;
-            LOGGER.info("[VulkanDlssUpscaler] DLSS-RR bypassed until G-Buffer albedo/normal-roughness tags are wired; running DLSS Super Resolution (feature=0) cleanly.");
-        }
-        int featureId = DLSS.SL_FEATURE_DLSS();
-        return executeFeatureWithResources(cmd, featureId,
+        return executeWithGbuffer(cmd,
                 colorImg, colorView, colorMem, renderW, renderH, colorFmt, colorMipLevels,
                 mvecImg, mvecView, mvecMem, mvecFmt,
                 depthImg, depthView, depthMem, depthFmt,
                 reactiveImg, reactiveView, reactiveMem, reactiveFmt,
+                MemorySegment.NULL, MemorySegment.NULL, 0L, 0,
+                MemorySegment.NULL, MemorySegment.NULL, 0L, 0,
+                MemorySegment.NULL, MemorySegment.NULL, 0L, 0,
+                MemorySegment.NULL, MemorySegment.NULL, 0L, 0,
                 outImg, outView, outMem, outW, outH, outFmt,
-                projCol, projInvCol, clipToPrevClipCol, prevClipToClipCol, viewInvCol,
+                projCol, projInvCol, clipToPrevClipCol, prevClipToClipCol, null, viewInvCol,
+                jitterX, jitterY, reset, fovYRad, logicalFrameId);
+    }
+
+    public synchronized boolean executeWithGbuffer(
+            MemorySegment cmd,
+            MemorySegment colorImg, MemorySegment colorView, long colorMem, int renderW, int renderH, int colorFmt, int colorMipLevels,
+            MemorySegment mvecImg, MemorySegment mvecView, long mvecMem, int mvecFmt,
+            MemorySegment depthImg, MemorySegment depthView, long depthMem, int depthFmt,
+            MemorySegment reactiveImg, MemorySegment reactiveView, long reactiveMem, int reactiveFmt,
+            MemorySegment diffAlbImg, MemorySegment diffAlbView, long diffAlbMem, int diffAlbFmt,
+            MemorySegment specAlbImg, MemorySegment specAlbView, long specAlbMem, int specAlbFmt,
+            MemorySegment normRoughImg, MemorySegment normRoughView, long normRoughMem, int normRoughFmt,
+            MemorySegment specHitImg, MemorySegment specHitView, long specHitMem, int specHitFmt,
+            MemorySegment outImg, MemorySegment outView, long outMem, int outW, int outH, int outFmt,
+            float[] projCol, float[] projInvCol,
+            float[] clipToPrevClipCol, float[] prevClipToClipCol, float[] curViewCol, float[] viewInvCol,
+            float jitterX, float jitterY, boolean reset, float fovYRad, int logicalFrameId) {
+        boolean hasRrGbuf = diffAlbImg != null && !diffAlbImg.equals(MemorySegment.NULL)
+                && specAlbImg != null && !specAlbImg.equals(MemorySegment.NULL)
+                && normRoughImg != null && !normRoughImg.equals(MemorySegment.NULL);
+        boolean tryRr = shouldUseRayReconstruction() && hasRrGbuf;
+        if (tryRr) {
+            boolean rrOk = executeFeatureWithResources(cmd, DLSS.SL_FEATURE_DLSS_RR(),
+                    colorImg, colorView, colorMem, renderW, renderH, colorFmt, colorMipLevels,
+                    mvecImg, mvecView, mvecMem, mvecFmt,
+                    depthImg, depthView, depthMem, depthFmt,
+                    reactiveImg, reactiveView, reactiveMem, reactiveFmt,
+                    diffAlbImg, diffAlbView, diffAlbMem, diffAlbFmt,
+                    specAlbImg, specAlbView, specAlbMem, specAlbFmt,
+                    normRoughImg, normRoughView, normRoughMem, normRoughFmt,
+                    specHitImg, specHitView, specHitMem, specHitFmt,
+                    outImg, outView, outMem, outW, outH, outFmt,
+                    projCol, projInvCol, clipToPrevClipCol, prevClipToClipCol, curViewCol, viewInvCol,
+                    jitterX, jitterY, reset, fovYRad, logicalFrameId);
+            if (rrOk) {
+                dlssRrActiveLastFrame = true;
+                return true;
+            }
+            dlssRrActiveLastFrame = false;
+        } else {
+            dlssRrActiveLastFrame = false;
+        }
+        return executeFeatureWithResources(cmd, DLSS.SL_FEATURE_DLSS(),
+                colorImg, colorView, colorMem, renderW, renderH, colorFmt, colorMipLevels,
+                mvecImg, mvecView, mvecMem, mvecFmt,
+                depthImg, depthView, depthMem, depthFmt,
+                reactiveImg, reactiveView, reactiveMem, reactiveFmt,
+                MemorySegment.NULL, MemorySegment.NULL, 0L, 0,
+                MemorySegment.NULL, MemorySegment.NULL, 0L, 0,
+                MemorySegment.NULL, MemorySegment.NULL, 0L, 0,
+                MemorySegment.NULL, MemorySegment.NULL, 0L, 0,
+                outImg, outView, outMem, outW, outH, outFmt,
+                projCol, projInvCol, clipToPrevClipCol, prevClipToClipCol, curViewCol, viewInvCol,
                 jitterX, jitterY, reset, fovYRad, logicalFrameId);
     }
 
@@ -1122,8 +1199,12 @@ public final class VulkanDlssUpscaler {
                 MemorySegment.NULL, MemorySegment.NULL, 0L, 0,
                 MemorySegment.NULL, MemorySegment.NULL, 0L, 0,
                 MemorySegment.NULL, MemorySegment.NULL, 0L, 0,
+                MemorySegment.NULL, MemorySegment.NULL, 0L, 0,
+                MemorySegment.NULL, MemorySegment.NULL, 0L, 0,
+                MemorySegment.NULL, MemorySegment.NULL, 0L, 0,
+                MemorySegment.NULL, MemorySegment.NULL, 0L, 0,
                 outImg, outView, outMem, outW, outH, outFmt,
-                null, null, null, null, null,
+                null, null, null, null, null, null,
                 0.0f, 0.0f, false, (float) Math.toRadians(70.0), -1);
     }
 
@@ -1141,15 +1222,20 @@ public final class VulkanDlssUpscaler {
             MemorySegment mvecImg, MemorySegment mvecView, long mvecMem, int mvecFmt,
             MemorySegment depthImg, MemorySegment depthView, long depthMem, int depthFmt,
             MemorySegment reactiveImg, MemorySegment reactiveView, long reactiveMem, int reactiveFmt,
+            MemorySegment diffAlbImg, MemorySegment diffAlbView, long diffAlbMem, int diffAlbFmt,
+            MemorySegment specAlbImg, MemorySegment specAlbView, long specAlbMem, int specAlbFmt,
+            MemorySegment normRoughImg, MemorySegment normRoughView, long normRoughMem, int normRoughFmt,
+            MemorySegment specHitImg, MemorySegment specHitView, long specHitMem, int specHitFmt,
             MemorySegment outImg, MemorySegment outView, long outMem, int outW, int outH, int outFmt,
             float[] projCol, float[] projInvCol,
-            float[] clipToPrevClipCol, float[] prevClipToClipCol, float[] viewInvCol,
+            float[] clipToPrevClipCol, float[] prevClipToClipCol, float[] curViewCol, float[] viewInvCol,
             float jitterX, float jitterY, boolean reset, float fovYRad, int logicalFrameId) {
         if (evaluateFailed || !slInitialized || !vulkanBound || cmd == null || cmd.equals(MemorySegment.NULL)
                 || colorImg == null || colorImg.equals(MemorySegment.NULL)
                 || outImg == null || outImg.equals(MemorySegment.NULL)) {
             return false;
         }
+        boolean isRr = (featureId == DLSS.SL_FEATURE_DLSS_RR());
         long slStart = System.nanoTime();
         try (Arena arena = Arena.ofConfined()) {
             boolean reusedToken = (logicalFrameId >= 0 && logicalFrameId == activeFrameTokenId && activeFrameTokenAddr != 0L);
@@ -1175,10 +1261,37 @@ public final class VulkanDlssUpscaler {
                 }
             }
 
+            // 1b. Update live camera worldToCameraView / cameraViewToWorld matrices for DLSS-RR each frame
+            if (isRr) {
+                if (mhDlssdSetOptions == null) {
+                    mhDlssdSetOptions = resolveFeatureFunc(DLSS.SL_FEATURE_DLSS_RR(), "slDLSSDSetOptions",
+                            FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.ADDRESS, ValueLayout.ADDRESS), arena);
+                }
+                if (mhDlssdSetOptions != null) {
+                    MemorySegment rrOpts = sl_DLSSDOptions.allocate(arena);
+                    rrOpts.fill((byte) 0);
+                    initBaseStructure(sl_DLSSDOptions.base(rrOpts), 0x0ad87504, 0x774e, 0x4bf3, UUID_DLSSD_OPTS, 3L);
+                    sl_DLSSDOptions.mode(rrOpts, activeMode);
+                    sl_DLSSDOptions.outputWidth(rrOpts, outW);
+                    sl_DLSSDOptions.outputHeight(rrOpts, outH);
+                    sl_DLSSDOptions.sharpness(rrOpts, 0.0f);
+                    sl_DLSSDOptions.preExposure(rrOpts, 1.0f);
+                    sl_DLSSDOptions.exposureScale(rrOpts, 1.0f);
+                    sl_DLSSDOptions.colorBuffersHDR(rrOpts, DLSS.sl_Boolean_eTrue());
+                    sl_DLSSDOptions.normalRoughnessMode(rrOpts, 1 /* ePacked */);
+                    sl_DLSSDOptions.alphaUpscalingEnabled(rrOpts, DLSS.sl_Boolean_eFalse());
+                    writeColMajorToSlMat4(sl_DLSSDOptions.worldToCameraView(rrOpts), curViewCol);
+                    writeColMajorToSlMat4(sl_DLSSDOptions.cameraViewToWorld(rrOpts), viewInvCol);
+                    int optRes = (int) mhDlssdSetOptions.invokeExact(vp, rrOpts);
+                    if (optRes != SL_RESULT_OK) {
+                        recordEvalFailure("slDLSSDSetOptions", featureId, optRes);
+                        return false;
+                    }
+                }
+            }
+
             // 2. Tag input/output Vulkan VkImages with exact vkCreateImage usage & mipLevels.
-            //    Verified via SlProbe5/6: omit SL_BUFFER_BIAS_CURRENT_COLOR_HINT (29, R8_UNORM=9) which triggers
-            //    4x "vulkan.cpp:3077[isFormatSupported] Cannot have undefined format" errors on Streamline 2.14.16.
-            int maxTags = 4;
+            int maxTags = isRr ? 9 : 4;
             MemorySegment resArr = sl_Resource.allocateArray(maxTags, arena);
             MemorySegment tagArr = sl_ResourceTag.allocateArray(maxTags, arena);
             int tagCount = 0;
@@ -1202,6 +1315,33 @@ public final class VulkanDlssUpscaler {
                 populateVkTex2dResource(rMvec, mvecImg, mvecView, mvecMem, renderW, renderH, mvecFmt, 5, USAGE_ALL, 1);
                 populateResourceTag(sl_ResourceTag.asSlice(tagArr, tagCount++), rMvec, SL_BUFFER_MOTION_VECTORS, renderW, renderH);
             }
+            if (isRr) {
+                if (diffAlbImg != null && !diffAlbImg.equals(MemorySegment.NULL)) {
+                    MemorySegment rDiff = sl_Resource.asSlice(resArr, tagCount);
+                    populateVkTex2dResource(rDiff, diffAlbImg, diffAlbView, diffAlbMem, renderW, renderH, diffAlbFmt, 5, USAGE_ALL, 1);
+                    populateResourceTag(sl_ResourceTag.asSlice(tagArr, tagCount++), rDiff, SL_BUFFER_ALBEDO, renderW, renderH);
+                }
+                if (specAlbImg != null && !specAlbImg.equals(MemorySegment.NULL)) {
+                    MemorySegment rSpec = sl_Resource.asSlice(resArr, tagCount);
+                    populateVkTex2dResource(rSpec, specAlbImg, specAlbView, specAlbMem, renderW, renderH, specAlbFmt, 5, USAGE_ALL, 1);
+                    populateResourceTag(sl_ResourceTag.asSlice(tagArr, tagCount++), rSpec, SL_BUFFER_SPECULAR_ALBEDO, renderW, renderH);
+                }
+                if (normRoughImg != null && !normRoughImg.equals(MemorySegment.NULL)) {
+                    MemorySegment rNorm = sl_Resource.asSlice(resArr, tagCount);
+                    populateVkTex2dResource(rNorm, normRoughImg, normRoughView, normRoughMem, renderW, renderH, normRoughFmt, 5, USAGE_ALL, 1);
+                    populateResourceTag(sl_ResourceTag.asSlice(tagArr, tagCount++), rNorm, SL_BUFFER_NORMAL_ROUGHNESS, renderW, renderH);
+                    // Streamline 2.14.16 sl.dlss_d checks kBufferTypeNormals (5) in resourceTaggingForFrame before ePacked fallback;
+                    // alias the exact same RGBA16F normal+roughness view (xyz=world normal) with zero extra VRAM.
+                    MemorySegment rNormAlias = sl_Resource.asSlice(resArr, tagCount);
+                    populateVkTex2dResource(rNormAlias, normRoughImg, normRoughView, normRoughMem, renderW, renderH, normRoughFmt, 5, USAGE_ALL, 1);
+                    populateResourceTag(sl_ResourceTag.asSlice(tagArr, tagCount++), rNormAlias, SL_BUFFER_NORMALS, renderW, renderH);
+                }
+                if (specHitImg != null && !specHitImg.equals(MemorySegment.NULL)) {
+                    MemorySegment rHit = sl_Resource.asSlice(resArr, tagCount);
+                    populateVkTex2dResource(rHit, specHitImg, specHitView, specHitMem, renderW, renderH, specHitFmt, 5, USAGE_ALL, 1);
+                    populateResourceTag(sl_ResourceTag.asSlice(tagArr, tagCount++), rHit, SL_BUFFER_SPECULAR_HIT_DISTANCE, renderW, renderH);
+                }
+            }
 
             int tagRes = DLSS.slSetTagForFrame(token, vp, tagArr, tagCount, cmd);
             if (tagRes != SL_RESULT_OK) {
@@ -1209,12 +1349,9 @@ public final class VulkanDlssUpscaler {
                 return false;
             }
             MemorySegment inputs = arena.allocateFrom(ValueLayout.JAVA_LONG, vp.address());
-            // Always clear stale token after invoke fails? No, keep for retry; reset on resize.
             int evalRes = DLSS.slEvaluateFeature(featureId, token, inputs, 1, cmd);
             if (evalRes != SL_RESULT_OK) {
                 if (evalRes == 39) {
-                    // eWarnOutOfVRAM (39) is a non-fatal VRAM pressure warning; keep DLSS running
-                    // instead of tearing down/re-toggling every frame and causing flicker/thrashing.
                     if (!evalErrorLogged) {
                         evalErrorLogged = true;
                         LOGGER.warn("[VulkanDlssUpscaler] Streamline VRAM pressure warning (eWarnOutOfVRAM=39): feature={} render={}x{} out={}x{} mode={}",
@@ -1234,7 +1371,11 @@ public final class VulkanDlssUpscaler {
             }
             consecutiveEvalFailures = 0;
             evaluateFailed = false;
-            if (!evalSuccessLogged) {
+            if (isRr && !dlssRrSuccessLogged) {
+                dlssRrSuccessLogged = true;
+                LOGGER.info("[VulkanDlssUpscaler] DLSS-RR (feature=1001) ACTIVE with full PBR G-Buffer tags (DiffuseAlbedo, SpecularAlbedo, NormalRoughness[ePacked], SpecHitDist) | {}x{} -> {}x{}!",
+                        renderW, renderH, outW, outH);
+            } else if (!isRr && !evalSuccessLogged) {
                 evalSuccessLogged = true;
                 LOGGER.info("[VulkanDlssUpscaler] Streamline feature={} evaluated cleanly ({}x{} -> {}x{}, mips={})!",
                         featureId, renderW, renderH, outW, outH, colorMipLevels);
@@ -1254,11 +1395,12 @@ public final class VulkanDlssUpscaler {
     }
 
     private void recordEvalFailure(String stage, int featureId, int slResult) {
-        if (featureId == DLSS.SL_FEATURE_DLSS_RR() && (slResult == 26 || slResult == 29 || slResult == 31)) {
+        if (featureId == DLSS.SL_FEATURE_DLSS_RR() && (slResult == 20 || slResult == 26 || slResult == 29 || slResult == 31)) {
             dlssRrFallbackToSr = true;
+            dlssRrActiveLastFrame = false;
             if (!dlssRrFallbackLogged) {
                 dlssRrFallbackLogged = true;
-                LOGGER.info("[VulkanDlssUpscaler] DLSS-RR returned {} ({}) without full albedo/normal-roughness tags; falling back seamlessly to DLSS Super Resolution (feature=0).",
+                LOGGER.warn("[VulkanDlssUpscaler] DLSS-RR returned {} ({}); falling back cleanly to DLSS Super Resolution (feature=0).",
                         slResult, describeSlResult(slResult));
             }
             return;
