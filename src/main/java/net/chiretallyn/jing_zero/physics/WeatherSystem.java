@@ -128,7 +128,7 @@ public final class WeatherSystem {
 
         // 2. Track real world LightningBolts + intra-cloud storm sheet flashes
         if (lightningFlashIntensity > 0.0f) {
-            lightningFlashIntensity = Math.max(0.0f, lightningFlashIntensity - dt * 3.8f);
+            lightningFlashIntensity = Math.max(0.0f, lightningFlashIntensity - dt * 2.35f);
         }
 
         if (level.getSkyFlashTime() > 0) {
@@ -171,24 +171,34 @@ public final class WeatherSystem {
         } catch (Throwable ignored) {
         }
 
-        // Intra-cloud sheet lightning pulses during active thunderstorms
-        if (thunder > 0.12f) {
+        // Intra-cloud sheet lightning & cloud-to-ground forked bolts during active thunderstorms or heavy regional storms
+        if (thunder > 0.08f || regStorm > 0.35f) {
             if (nextCloudLightningNanos == 0L) {
-                nextCloudLightningNanos = now + (long) ((2.2 + ThreadLocalRandom.current().nextDouble() * 5.5) * 1e9);
+                nextCloudLightningNanos = now + (long) ((1.6 + ThreadLocalRandom.current().nextDouble() * 3.8) * 1e9);
             } else if (now >= nextCloudLightningNanos) {
-                float pulse = 0.55f + ThreadLocalRandom.current().nextFloat() * 0.85f * thunder;
-                lightningFlashIntensity = Math.max(lightningFlashIntensity, pulse);
+                float effStorm = Math.max(thunder, regStorm * 0.85f);
+                float pulse = 0.85f + ThreadLocalRandom.current().nextFloat() * 1.10f * effStorm;
+                lightningFlashIntensity = Math.max(lightningFlashIntensity, Math.min(2.0f, pulse));
                 double ang = ThreadLocalRandom.current().nextDouble(0.0, Math.PI * 2.0);
-                // Mix close/mid bolts (55-315m) with distant rolling storm-front thunder (680-1240m -> 2.0-3.6s delay!)
-                boolean farRumble = ThreadLocalRandom.current().nextDouble() < 0.45;
+                boolean farRumble = ThreadLocalRandom.current().nextDouble() < 0.30;
                 double dist = farRumble
-                        ? (680.0 + ThreadLocalRandom.current().nextDouble(560.0))
-                        : (55.0 + ThreadLocalRandom.current().nextDouble(260.0));
+                        ? (480.0 + ThreadLocalRandom.current().nextDouble(420.0))
+                        : (48.0 + ThreadLocalRandom.current().nextDouble(185.0));
                 if (!farRumble) {
-                    ProceduralLightningManager.getInstance().spawnCloudArc(
-                            camX + Math.cos(ang) * Math.min(dist, 160.0),
-                            camY + 115.0,
-                            camZ + Math.sin(ang) * Math.min(dist, 160.0));
+                    if (ThreadLocalRandom.current().nextDouble() < 0.42) {
+                        // Cloud-to-ground forked strike in view distance
+                        ProceduralLightningManager.getInstance().spawnStrikeBolt(
+                                -1,
+                                camX + Math.cos(ang) * Math.min(dist, 145.0),
+                                camY - 4.0,
+                                camZ + Math.sin(ang) * Math.min(dist, 145.0));
+                    } else {
+                        // Sprawling intra-cloud sheet discharge across storm ceiling
+                        ProceduralLightningManager.getInstance().spawnCloudArc(
+                                camX + Math.cos(ang) * Math.min(dist, 150.0),
+                                camY + 95.0 + ThreadLocalRandom.current().nextDouble() * 45.0,
+                                camZ + Math.sin(ang) * Math.min(dist, 150.0));
+                    }
                 }
                 long delayNs = (long) ((dist / SPEED_OF_SOUND_MPS) * 1_000_000_000.0);
                 pendingThunder.add(new DelayedThunderCue(
@@ -196,10 +206,10 @@ public final class WeatherSystem {
                         camX + Math.cos(ang) * dist,
                         camY + 45.0,
                         camZ + Math.sin(ang) * dist,
-                        0.45f * thunder,
+                        0.55f * effStorm,
                         (float) Math.sin(ang)
                 ));
-                long baseMs = (long) Math.max(1400, (1.0f - thunder * 0.65f) * 7500.0f);
+                long baseMs = (long) Math.max(1200, (1.0f - effStorm * 0.65f) * 5800.0f);
                 nextCloudLightningNanos = now + (baseMs + ThreadLocalRandom.current().nextLong(baseMs)) * 1_000_000L;
             }
         } else {

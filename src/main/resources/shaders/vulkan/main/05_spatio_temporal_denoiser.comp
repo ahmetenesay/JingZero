@@ -117,12 +117,27 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
         return;
     }
 
-    // Preserve glowing HDR emissive pixels (magma cracks, glowstone, crying obsidian, sculk, lamps) without firefly crushing or A-Trous smear
+    // Preserve crisp HDR emissive pixels (magma, glowstone, lanterns, torches) WITH gentle temporal stabilization
+    // so approaching light sources NEVER flicker/strobe or pump auto-exposure wildly!
     if (centerIsEmissive) {
-        imageStore(imgHistoryRadiance, pixel, vec4(center, 1.0));
-        imageStore(imgFastHistoryRadiance, pixel, vec4(center, 1.0));
+        vec2 emMotion = imageLoad(inMotionVector, pixel).xy;
+        vec2 emPrevUv = (vec2(pixel) + vec2(0.5)) / vec2(size) - emMotion;
+        vec3 stabEm = clamp(center, vec3(0.0), vec3(24.0));
+        if (emPrevUv.x >= 0.0 && emPrevUv.x <= 1.0 && emPrevUv.y >= 0.0 && emPrevUv.y <= 1.0) {
+            ivec2 emPrevPx = clamp(ivec2(floor(emPrevUv * vec2(size))), ivec2(0), size - 1);
+            vec4 emPrevND = imageLoad(inPrevNormalDepth, emPrevPx);
+            if (isValidNormal(emPrevND.xyz) && abs(centerDepth - emPrevND.w) <= (0.25 + centerDepth * 0.05)) {
+                vec3 emPrevCol = imageLoad(imgHistoryRadiance, emPrevPx).rgb;
+                if (!any(isnan(emPrevCol)) && !any(isinf(emPrevCol))) {
+                    vec3 emClamped = clamp(emPrevCol, stabEm * 0.55, stabEm * 1.45 + vec3(0.15));
+                    stabEm = mix(emClamped, stabEm, 0.35);
+                }
+            }
+        }
+        imageStore(imgHistoryRadiance, pixel, vec4(stabEm, 1.0));
+        imageStore(imgFastHistoryRadiance, pixel, vec4(stabEm, 1.0));
         imageStore(imgHistorySpecular, pixel, vec4(currSpec, 1.0));
-        imageStore(outDenoisedRadiance, pixel, vec4(center, -1.0));
+        imageStore(outDenoisedRadiance, pixel, vec4(stabEm, -1.0));
         return;
     }
 
@@ -508,7 +523,7 @@ vec3 safePyramidLod(vec2 uv, vec2 uvMin, vec2 uvMax, float lod) {
     if (any(isnan(c)) || any(isinf(c))) {
         return vec3(0.0);
     }
-    return clamp(c, vec3(0.0), vec3(64.0));
+    return clamp(c, vec3(0.0), vec3(12.0));
 }
 
 // Extracts saturated HDR optical glare excess above threshold without bleaching light-source hues
@@ -630,8 +645,8 @@ void runOpticalGlarePass(ivec2 pixel, ivec2 size) {
         }
     }
 
-    // Soft highlight roll-off so HDR bloom & starburst stay crisp and never clip flat white
-    bloom = bloom / (vec3(1.0) + bloom * 0.35);
+    // Soft highlight roll-off so HDR bloom & starburst stay crisp and never clip flat white or strobe
+    bloom = min(bloom / (vec3(1.0) + bloom * 0.55), vec3(2.4));
 
     vec3 outHdr = adaptedBase + bloom * bloomScale;
     if (any(isnan(outHdr)) || any(isinf(outHdr))) {

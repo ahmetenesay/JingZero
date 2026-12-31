@@ -42,6 +42,13 @@ struct CameraData {
     vec4 sunShadowParams;
     vec4 heldLightPosRadius;
     vec4 heldLightColorPower;
+    vec4 vklVolumeOrigin;
+    vec4 vklPlumeBoundsMin;
+    vec4 vklPlumeBoundsMax;
+    vec4 vklFireLightPosRad;
+    vec4 vklFireLightColPow;
+    vec4 dynLightPosRad[8];
+    vec4 dynLightColPow[8];
 };
 
 layout(binding = 0, set = 0) uniform accelerationStructureEXT topLevelAS;

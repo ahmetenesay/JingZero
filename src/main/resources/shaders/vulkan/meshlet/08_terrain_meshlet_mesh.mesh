@@ -67,13 +67,12 @@ layout(location = 6) out vec4 outPrevClipPos[];
 layout(location = 7) out vec2 outBlockSkyLight[];
 
 // Synchronized analytical wind displacement matching CPU WindFieldSystem.sampleWindVelocity()
-vec3 jzComputeFoliageWindOffset(vec3 worldPos, uint pbrFlags) {
+vec3 jzComputeFoliageWindOffsetAt(vec3 worldPos, uint pbrFlags, float timeSec) {
     // Only displace foliage (leaves, tall grass, ferns, flowers, vines, saplings, crops)
     bool isFoliage = ((pbrFlags & 16u) != 0u) || ((pbrFlags & 1024u) != 0u);
     if (!isFoliage) {
         return vec3(0.0);
     }
-    float timeSec = scene.camPosTime.w;
     float windStrength = max(0.35, scene.prevCamDelta.w);
     float heading = 0.52 + 0.35 * sin(timeSec * 0.015) + 0.15 * cos(timeSec * 0.0073);
     vec2 wDir = vec2(cos(heading), sin(heading));
@@ -90,11 +89,15 @@ vec3 jzComputeFoliageWindOffset(vec3 worldPos, uint pbrFlags) {
     float fracY = fract(worldPos.y);
     bool isCutoutGround = ((pbrFlags & 1024u) != 0u) && ((pbrFlags & 16u) == 0u);
     float rootAnchor = isCutoutGround ? smoothstep(0.04, 0.85, fracY) : (0.55 + 0.45 * smoothstep(0.0, 0.9, fracY));
-    float amp = (isCutoutGround ? 0.055 : 0.038) * windStrength * rootAnchor;
+    float amp = (isCutoutGround ? 0.038 : 0.032) * windStrength * rootAnchor;
 
     vec2 horiz = wDir * (amp * (gust1 + gust2 + flutter * 0.35)) + wPerp * (amp * eddy * 0.6);
-    float vert = amp * 0.22 * sin(timeSec * 2.1 + proj * 0.22 + worldPos.y * 0.7);
+    float vert = amp * 0.18 * sin(timeSec * 2.1 + proj * 0.22 + worldPos.y * 0.7);
     return vec3(horiz.x, vert, horiz.y);
+}
+
+vec3 jzComputeFoliageWindOffset(vec3 worldPos, uint pbrFlags) {
+    return jzComputeFoliageWindOffsetAt(worldPos, pbrFlags, scene.camPosTime.w);
 }
 
 void main() {
@@ -111,7 +114,9 @@ void main() {
         vec3 shiftedPos = v.posAndUvU.xyz + desc.chunkOffset.xyz;
         vec3 baseWorldPos = shiftedPos + scene.camPosTime.xyz;
         vec3 windOff = isDhMeshlet ? vec3(0.0) : jzComputeFoliageWindOffset(baseWorldPos, v.meta.y);
+        vec3 prevWindOff = isDhMeshlet ? vec3(0.0) : jzComputeFoliageWindOffsetAt(baseWorldPos, v.meta.y, scene.camPosTime.w - 0.01667);
         vec3 localPos = shiftedPos + windOff;
+        vec3 prevLocalPos = shiftedPos + prevWindOff;
         vec4 currClip = push.viewProj * vec4(localPos, 1.0);
         // Exact Vulkan [0,1] extended-far projective depth (near = 0.05m, far = 16384.0m) shared by BOTH
         // standard chunks and Distant Horizons meshlets so DH renders out to 16km with zero far-plane clipping
@@ -121,7 +126,7 @@ void main() {
             // Tiny backward depth bias so real loaded Minecraft chunks ALWAYS win D32F depth without clipping distant DH
             currClip.z += currClip.w * 0.0000018;
         }
-        vec4 prevClip = scene.prevViewProj * vec4(localPos + scene.prevCamDelta.xyz, 1.0);
+        vec4 prevClip = scene.prevViewProj * vec4(prevLocalPos + scene.prevCamDelta.xyz, 1.0);
         gl_MeshVerticesEXT[i].gl_Position = currClip;
         outNormal[i] = v.normAndUvV.xyz;
         outUv[i]     = vec2(v.posAndUvU.w, v.normAndUvV.w);

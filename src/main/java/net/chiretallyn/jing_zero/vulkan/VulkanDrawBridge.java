@@ -1447,12 +1447,13 @@ public final class VulkanDrawBridge {
                         continue;
                     }
                     int sMode = batchShaderMode[b];
-                    if (rtActive && ((bFlags & BATCH_FLAG_VERTEX_BUFFER) != 0 || sMode == 1 || sMode == 2)) {
+                    if (rtActive && !ss.isComputePtActiveMode() && ((bFlags & BATCH_FLAG_VERTEX_BUFFER) != 0 || sMode == 1 || sMode == 2)) {
                         continue;
                     }
                     // Suppress ALL textured 3D world & first-person viewmodel Blaze3D fallback draws over HWRT
                     // (eliminates fullscreen held-item/TNT KTX2 & grey-white flashes behind crosshair while keeping untextured 3D block outline lines!)
-                    if (rtActive && (bFlags & BATCH_FLAG_WORLD_OR_VIEWMODEL) != 0 && batchTextureId[b] > 0) {
+                    // Keep entities, held items, and translucent overlays visible in Compute PT mode (Mode 1).
+                    if (rtActive && !ss.isComputePtActiveMode() && (bFlags & BATCH_FLAG_WORLD_OR_VIEWMODEL) != 0 && batchTextureId[b] > 0) {
                         continue;
                     }
                     if ((bFlags & BATCH_FLAG_DEPTH_CLEAR) != 0) {
@@ -1465,7 +1466,7 @@ public final class VulkanDrawBridge {
 
                     int texId = batchTextureId[b];
                     // Guard against fullscreen white/gray/block-atlas flash batches over live 3D HWRT gameplay!
-                    if (rtActive && inWorldNow) {
+                    if (rtActive && !ss.isComputePtActiveMode() && inWorldNow) {
                         if (texId > 0
                                 && texId != net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.RT_COMPOSITE_TEX_ID
                                 && texId != net.chiretallyn.jing_zero.vulkan.texture.VulkanTextureManager.MOON_CUSTOM_TEX_ID
@@ -1479,7 +1480,7 @@ public final class VulkanDrawBridge {
                         }
                         if (texId > 0 && texId == diagBlockAtlasId) {
                             float cov = estimateBatchNdcCoverage(b);
-                            if (cov > 0.20f) {
+                            if (cov > 0.12f) {
                                 glitchDiagSuppressedCount++;
                                 if (canLogGlitchDiag()) {
                                     GLITCH_DIAG_LOGGER.warn("[GlitchDiag] BLOCK_ATLAS_FLASH_BLOCKED texId={} cov={} idxCount={} flags=0x{} sMode={} inGui={} totalBlocked={}",

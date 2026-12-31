@@ -35,22 +35,24 @@ public final class JZRichTooltipRenderer {
     public static final long FADE_DURATION_NANOS = 300_000_000L; // 0.3 seconds smooth fade-in / fade-out
     public static final float CURSOR_OFFSET_PX = 4.0f; // Snug placement directly beside cursor tip
 
-    // Menu Rich Tooltip Palette — STRICTLY unused/rarest Acacia & Dark Diamond Blue tones from JZVideoPalette
+    // Menu Rich Tooltip Palette — ALL frames, borders & header band in ACACIA BARK tones (JZVideoPalette.BARK_*),
+    // while main interior background is filled with embedded Base64 JPEG bytes from JZTooltipBgData!
+    public static final String TOOLTIP_BG_CACHE_KEY = "jz_embedded_tooltip_bg_base64";
     public static final int CARD_BODY_TOP = JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_00002A, 0xF5);
     public static final int CARD_BODY_BOT = JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_00000F, 0xF8);
-    public static final int CARD_HEADER_TOP = JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_00214A, 0xFA);
-    public static final int CARD_HEADER_BOT = JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_000722, 0xF8);
-    public static final int CARD_BORDER_OUTER = JZVideoPalette.PALETTE_133A72;
-    public static final int CARD_BORDER_INNER = JZVideoPalette.PALETTE_000F5C;
-    public static final int CARD_DIVIDER_SOLID = JZVideoPalette.PALETTE_002258;
-    public static final int CARD_DIVIDER_DASH = JZVideoPalette.PALETTE_504B40;
-    public static final int CARD_ACCENT_BAR = JZVideoPalette.PALETTE_133A72;
-    public static final int CARD_BADGE_BG = JZVideoPalette.PALETTE_000936;
-    public static final int CARD_BADGE_BORDER = JZVideoPalette.PALETTE_133A72;
-    public static final int CARD_FOOTER_BG = JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_000020, 0xFA);
-    public static final int CARD_FOOTER_BORDER = JZVideoPalette.PALETTE_002258;
+    public static final int CARD_HEADER_TOP = JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_696259, 0xFA); // Acacia bark highlight
+    public static final int CARD_HEADER_BOT = JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_484336, 0xFA); // Acacia dark bark
+    public static final int CARD_BORDER_OUTER = JZVideoPalette.PALETTE_8D8477; // Bright Acacia outer trim
+    public static final int CARD_BORDER_INNER = JZVideoPalette.PALETTE_585349; // Mid Acacia inner bevel
+    public static final int CARD_DIVIDER_SOLID = JZVideoPalette.PALETTE_7A7164; // Acacia separator
+    public static final int CARD_DIVIDER_DASH = JZVideoPalette.PALETTE_655D53; // Acacia dashed line
+    public static final int CARD_ACCENT_BAR = JZVideoPalette.PALETTE_8D8477; // Acacia accent strip & ticks
+    public static final int CARD_BADGE_BG = JZVideoPalette.PALETTE_484336; // Deep Acacia pill fill
+    public static final int CARD_BADGE_BORDER = JZVideoPalette.PALETTE_7B7368; // Acacia pill border
+    public static final int CARD_FOOTER_BG = JZVideoPalette.withAlpha(JZVideoPalette.PALETTE_484336, 0xE8); // Acacia footer bar
+    public static final int CARD_FOOTER_BORDER = JZVideoPalette.PALETTE_7A7164; // Acacia footer border
     public static final int CARD_DIAGRAM_BG = JZVideoPalette.PALETTE_000020;
-    public static final int CARD_DIAGRAM_BORDER = JZVideoPalette.PALETTE_071953;
+    public static final int CARD_DIAGRAM_BORDER = JZVideoPalette.PALETTE_655D53; // Acacia diagram rim
     public static final int CARD_TEXT_TITLE = JZVideoPalette.PALETTE_8D8477;
     public static final int CARD_TEXT_PRIMARY = JZVideoPalette.PALETTE_8D8477;
     public static final int CARD_TEXT_DIM = JZVideoPalette.PALETTE_7B7368;
@@ -741,16 +743,23 @@ public final class JZRichTooltipRenderer {
         int perfDiamondCol = JZUiAnimator.scaleAlpha(tier.rgb, a);
         boolean drawShadow = a >= 0.35f;
 
-        // 1. Outer frame & abyss Dark Diamond Blue body
-        skia.drawVectorCard(bx, by, bw, bh, 5.0f, bodyBotCol, outerRim, 1.35f, drawShadow);
-        skia.drawVectorVerticalFade(bx + 1.5f, by + headerH, Math.max(0f, bw - 3.0f), Math.max(0f, bh - headerH - 1.5f),
-                bodyTopCol, bodyBotCol, 14);
-        // Header tinted Dark Diamond Blue band
+        // 1. Outer Acacia frame & embedded Base64 mesh-gradient image body background (JZTooltipBgData)
+        skia.drawVectorCard(bx, by, bw, bh, 5.0f, bodyBotCol, outerRim, 1.55f, drawShadow);
+        boolean drewCustomBg = skia.drawVectorEmbeddedImageRect(
+                TOOLTIP_BG_CACHE_KEY, JZTooltipBgData.getImageBytes(),
+                bx + 1.5f, by + headerH,
+                Math.max(0f, bw - 3.0f), Math.max(0f, bh - headerH - 1.5f), a * 0.96f);
+        if (!drewCustomBg) {
+            skia.drawVectorVerticalFade(bx + 1.5f, by + headerH, Math.max(0f, bw - 3.0f), Math.max(0f, bh - headerH - 1.5f),
+                    bodyTopCol, bodyBotCol, 14);
+        }
+        // Header strip strictly ACACIA bark gradient!
         skia.drawVectorVerticalFade(bx + 1.5f, by + 1.5f, Math.max(0f, bw - 3.0f), Math.max(0f, headerH - 1.5f),
                 hdrTopCol, hdrBotCol, 8);
-        // Inner bevel hairline
+        // Inner Acacia bevel hairline + re-crisp outer Acacia border stroke over image edges
         skia.drawVectorRoundRectOutline(bx + 2.5f, by + 2.5f, Math.max(0f, bw - 5.0f), Math.max(0f, bh - 5.0f),
-                3.5f, innerBevel, 0.75f);
+                3.5f, innerBevel, 0.9f);
+        skia.drawVectorRoundRectOutline(bx, by, bw, bh, 5.0f, outerRim, 1.5f);
 
         // 2. Header separator + short bright left accent highlight strip
         skia.drawVectorRect(bx + 2.0f, by + headerH, bw - 4.0f, 1.0f, solidDiv);

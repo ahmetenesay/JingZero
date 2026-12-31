@@ -70,17 +70,16 @@ bool isMeshletVisible(MeshletDesc d) {
         }
     }
 
-    // 3. Hardware Backface Normal-Cone Cull (camera sits at origin in camera-relative meshlet space)
-    // Skip close-range concave depressions/pits (dist <= radius * 2.0 + 2.0) to guarantee zero missing pit triangles!
-    if (d.normalCone.w < 0.99 && dist > radius * 2.0 + 2.0) {
+    // 3. Hardware Backface Normal-Cone Cull (skip close-range/cave interiors to guarantee ZERO missing cave walls!)
+    if (d.normalCone.w < 0.99 && dist > max(48.0, radius * 3.5 + 8.0)) {
         vec3 viewDir = center / dist;
-        if (dot(viewDir, d.normalCone.xyz) >= d.normalCone.w + (radius / dist)) {
+        if (dot(viewDir, d.normalCone.xyz) >= d.normalCone.w + (radius / dist) + 0.08) {
             return false;
         }
     }
 
-    // 4. Conservative Previous-Frame Hi-Z Occlusion Cull (standard chunks only; DH extends beyond MC far plane)
-    if (!isDhMeshlet && scene.dimFlags.y > 0.5 && dist > radius * 2.5 + 4.0) {
+    // 4. Conservative Previous-Frame Hi-Z Occlusion Cull (standard far chunks only; never cull cave tunnels!)
+    if (!isDhMeshlet && scene.dimFlags.y > 0.5 && dist > max(48.0, radius * 4.0 + 12.0)) {
         // Reproject current camera-relative center into previous frame clip space
         vec3 prevRelCenter = center + scene.prevCamDelta.xyz;
         vec4 prevClip = scene.prevViewProj * vec4(prevRelCenter, 1.0);

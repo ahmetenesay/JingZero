@@ -66,13 +66,13 @@ public final class ProceduralLightningManager {
         subdivideBolt(out, x0, y0, z0, mx, my, mz, depth - 1, disp * 0.54f, rStart, rMid, canBranch, rng);
         subdivideBolt(out, mx, my, mz, x1, y1, z1, depth - 1, disp * 0.54f, rMid, rEnd, canBranch, rng);
 
-        // Secondary L-system / midpoint branching forks shooting downward & outward
-        if (canBranch && depth >= 2 && rng.nextFloat() < 0.42f) {
-            float bDx = (x1 - x0) * 0.45f + (rng.nextFloat() - 0.5f) * disp * 2.1f;
-            float bDy = -Math.abs(y1 - y0) * (0.35f + rng.nextFloat() * 0.35f) - 4.0f;
-            float bDz = (z1 - z0) * 0.45f + (rng.nextFloat() - 0.5f) * disp * 2.1f;
+        // Secondary & tertiary Lichtenberg fractal branching forks shooting downward & outward
+        if (canBranch && depth >= 2 && rng.nextFloat() < 0.56f) {
+            float bDx = (x1 - x0) * 0.52f + (rng.nextFloat() - 0.5f) * disp * 2.45f;
+            float bDy = -Math.abs(y1 - y0) * (0.30f + rng.nextFloat() * 0.42f) - 5.0f;
+            float bDz = (z1 - z0) * 0.52f + (rng.nextFloat() - 0.5f) * disp * 2.45f;
             subdivideBolt(out, mx, my, mz, mx + bDx, my + bDy, mz + bDz,
-                    depth - 2, disp * 0.50f, rMid * 0.65f, 0.03f, false, rng);
+                    depth - 2, disp * 0.56f, rMid * 0.68f, 0.05f, depth >= 4, rng);
         }
     }
 
@@ -173,30 +173,47 @@ public final class ProceduralLightningManager {
      * Spawns a ground-hitting branching 3D lightning tree at {@code (x, y, z)} with 0 ms visual delay.
      */
     public void spawnStrikeBolt(int entityId, double x, double y, double z) {
-        List<Segment3D> segs = new ArrayList<>(128);
+        List<Segment3D> segs = new ArrayList<>(320);
         ThreadLocalRandom rng = ThreadLocalRandom.current();
-        float topY = 84.0f + rng.nextFloat() * 24.0f;
-        float topX = (rng.nextFloat() - 0.5f) * 26.0f;
-        float topZ = (rng.nextFloat() - 0.5f) * 26.0f;
+        float topY = 110.0f + rng.nextFloat() * 48.0f;
+        float topX = (rng.nextFloat() - 0.5f) * 38.0f;
+        float topZ = (rng.nextFloat() - 0.5f) * 38.0f;
 
-        subdivideBolt(segs, topX, topY, topZ, 0.0f, 0.0f, 0.0f, 5, 10.5f, 0.24f, 0.11f, true, rng);
-        enqueueBolt(new ActiveBolt(x, y, z, 0.36f + rng.nextFloat() * 0.10f, segs));
+        // Thick blazing plasma core + dramatic multi-level branching forks (visible across the entire storm!)
+        subdivideBolt(segs, topX, topY, topZ, 0.0f, 0.0f, 0.0f, 6, 13.5f, 0.46f, 0.22f, true, rng);
+        // Add wider ionized O2/N2 plasma halo sheath around main trunk segments so bolts glow brightly from afar
+        int coreCount = segs.size();
+        for (int i = 0; i < coreCount; i += 2) {
+            Segment3D s = segs.get(i);
+            if (s.r0 >= 0.22f) {
+                segs.add(new Segment3D(s.x0, s.y0, s.z0, s.x1, s.y1, s.z1, s.r0 * 2.4f, s.r1 * 2.4f));
+            }
+        }
+        enqueueBolt(new ActiveBolt(x, y, z, 0.52f + rng.nextFloat() * 0.16f, segs));
     }
 
     /**
      * Spawns an intra-cloud horizontal/diagonal branching plasma discharge high in the storm deck.
      */
     public void spawnCloudArc(double x, double y, double z) {
-        List<Segment3D> segs = new ArrayList<>(96);
+        List<Segment3D> segs = new ArrayList<>(220);
         ThreadLocalRandom rng = ThreadLocalRandom.current();
         double ang = rng.nextDouble(0.0, Math.PI * 2.0);
-        float len = 45.0f + rng.nextFloat() * 45.0f;
+        float len = 72.0f + rng.nextFloat() * 88.0f;
         float ex = (float) (Math.cos(ang) * len);
         float ez = (float) (Math.sin(ang) * len);
-        float ey = -18.0f + rng.nextFloat() * 28.0f;
+        float ey = -22.0f + rng.nextFloat() * 34.0f;
 
-        subdivideBolt(segs, 0.0f, 0.0f, 0.0f, ex, ey, ez, 4, 8.5f, 0.26f, 0.10f, true, rng);
-        enqueueBolt(new ActiveBolt(x, y, z, 0.28f + rng.nextFloat() * 0.08f, segs));
+        // Sprawling cloud-to-cloud spider lightning sheet arc
+        subdivideBolt(segs, 0.0f, 0.0f, 0.0f, ex, ey, ez, 5, 13.0f, 0.52f, 0.20f, true, rng);
+        int coreCount = segs.size();
+        for (int i = 0; i < coreCount; i += 2) {
+            Segment3D s = segs.get(i);
+            if (s.r0 >= 0.24f) {
+                segs.add(new Segment3D(s.x0, s.y0, s.z0, s.x1, s.y1, s.z1, s.r0 * 2.6f, s.r1 * 2.6f));
+            }
+        }
+        enqueueBolt(new ActiveBolt(x, y, z, 0.44f + rng.nextFloat() * 0.16f, segs));
     }
 
     private void enqueueBolt(ActiveBolt bolt) {

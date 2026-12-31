@@ -78,7 +78,8 @@ public final class ClothRenderer3D {
             ResourceLocation texture, int packedLight,
             float uMin, float uMax, float vMin, float vMax,
             float tintR, float tintG, float tintB) {
-        if (!ShaderSystem.getInstance().isRtReady()) {
+        if (!ShaderSystem.getInstance().isWorldCompositePipelineActive()
+                || ShaderSystem.getInstance().isComputePtActiveMode()) {
             return false;
         }
         GpuEntityModelCompiler compiler = GpuEntityModelCompiler.getInstance();

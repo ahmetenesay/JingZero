@@ -922,11 +922,17 @@ public final class DistantHorizonsEngine {
     private static void appendSmoothTreeSilhouette(
             MeshAccum op, float cx, float groundY, float cz, float trunkTop,
             float radius, float totalH, int leafCol, int trunkCol,
-            int light, int slice, int phys, int flags) {
-        final int sides = 6;
+            int light, int slice, int phys, int flags,
+            int lodLevels, int resScale, float cellStep) {
+        // LOD-scaled organic multi-tier tree crown with alpha-cutout leaves (scales with lodLevels 1..16 & resScale 1..8)
+        int qualityScore = Math.max(1, (lodLevels / 4) + (resScale / 2) + (cellStep <= 3.0f ? 3 : (cellStep <= 6.0f ? 2 : 0)));
+        int sides = Math.max(6, Math.min(12, 6 + qualityScore));
+        int tiers = (cellStep <= 4.0f) ? 3 : ((cellStep <= 8.0f) ? 2 : 1);
+        int leafFlags = flags | VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT;
+
         float apexY = groundY + totalH;
-        float trunkR = Math.max(0.28f, radius * 0.14f);
-        // Tapered smooth hexagonal trunk
+        float trunkR = Math.max(0.24f, radius * 0.14f);
+        // Tapered smooth multi-sided trunk
         for (int i = 0; i < sides; i++) {
             double a0 = (i * Math.PI * 2.0) / sides;
             double a1 = ((i + 1) * Math.PI * 2.0) / sides;
@@ -936,24 +942,45 @@ public final class DistantHorizonsEngine {
             op.appendQuad(
                     cx + c0 * trunkR, trunkTop, cz + s0 * trunkR, 0f, 0f,
                     cx + c1 * trunkR, trunkTop, cz + s1 * trunkR, 1f, 0f,
-                    cx + c1 * trunkR * 1.15f, groundY - 0.5f, cz + s1 * trunkR * 1.15f, 1f, 1f,
-                    cx + c0 * trunkR * 1.15f, groundY - 0.5f, cz + s0 * trunkR * 1.15f, 0f, 1f,
+                    cx + c1 * trunkR * 1.18f, groundY - 0.5f, cz + s1 * trunkR * 1.18f, 1f, 1f,
+                    cx + c0 * trunkR * 1.18f, groundY - 0.5f, cz + s0 * trunkR * 1.18f, 0f, 1f,
                     nx, 0.0f, nz, trunkCol, light, slice, phys, flags);
         }
-        // Smooth tapered conical foliage canopy (6 clean non-degenerate triangular facets meeting at apex)
-        float baseY = trunkTop - 0.35f;
-        for (int i = 0; i < sides; i++) {
-            double a0 = (i * Math.PI * 2.0) / sides;
-            double a1 = ((i + 1) * Math.PI * 2.0) / sides;
-            float c0 = (float) Math.cos(a0), s0 = (float) Math.sin(a0);
-            float c1 = (float) Math.cos(a1), s1 = (float) Math.sin(a1);
-            float nx = 0.5f * (c0 + c1), nz = 0.5f * (s0 + s1);
-            float nLen = (float) Math.sqrt(nx * nx + 0.36f + nz * nz);
-            op.appendTri(
-                    cx, apexY, cz, 0.5f, 0f,
-                    cx + c1 * radius, baseY, cz + s1 * radius, 1f, 1f,
-                    cx + c0 * radius, baseY, cz + s0 * radius, 0f, 1f,
-                    nx / nLen, 0.6f / nLen, nz / nLen, leafCol, light, slice, phys, flags);
+        // Layered rounded organic bough canopy tiers (alpha cutout leaf cards -> lush see-through foliage silhouettes!)
+        float crownSpan = Math.max(1.8f, apexY - (trunkTop - 0.35f));
+        for (int t = 0; t < tiers; t++) {
+            float tf = t / (float) Math.max(1, tiers);
+            float tNext = (t + 1) / (float) Math.max(1, tiers);
+            float yBot = (trunkTop - 0.40f) + crownSpan * (tf * 0.72f);
+            float yTop = (trunkTop - 0.40f) + crownSpan * (tNext * 0.78f + 0.22f);
+            float rBot = radius * (1.0f - tf * 0.30f);
+            float rTop = (t == tiers - 1) ? 0.0f : radius * (0.68f - tf * 0.28f);
+            double phase = t * (Math.PI / sides);
+            for (int i = 0; i < sides; i++) {
+                double a0 = phase + (i * Math.PI * 2.0) / sides;
+                double a1 = phase + ((i + 1) * Math.PI * 2.0) / sides;
+                float c0 = (float) Math.cos(a0), s0 = (float) Math.sin(a0);
+                float c1 = (float) Math.cos(a1), s1 = (float) Math.sin(a1);
+                float nx = 0.5f * (c0 + c1), nz = 0.5f * (s0 + s1);
+                float nLen = (float) Math.sqrt(nx * nx + 0.36f + nz * nz);
+                // Organic scallop radius wobble so crowns look natural instead of rigid cones
+                float w0 = 0.90f + 0.16f * (float) Math.sin(a0 * 3.0 + t * 1.7);
+                float w1 = 0.90f + 0.16f * (float) Math.sin(a1 * 3.0 + t * 1.7);
+                if (rTop <= 0.01f) {
+                    op.appendTri(
+                            cx, yTop, cz, 0.5f, 0f,
+                            cx + c1 * rBot * w1, yBot, cz + s1 * rBot * w1, 1f, 1f,
+                            cx + c0 * rBot * w0, yBot, cz + s0 * rBot * w0, 0f, 1f,
+                            nx / nLen, 0.62f / nLen, nz / nLen, leafCol, light, slice, phys, leafFlags);
+                } else {
+                    op.appendQuad(
+                            cx + c0 * rTop * w0, yTop, cz + s0 * rTop * w0, 0f, 0f,
+                            cx + c1 * rTop * w1, yTop, cz + s1 * rTop * w1, 1f, 0f,
+                            cx + c1 * rBot * w1, yBot, cz + s1 * rBot * w1, 1f, 1f,
+                            cx + c0 * rBot * w0, yBot, cz + s0 * rBot * w0, 0f, 1f,
+                            nx / nLen, 0.45f / nLen, nz / nLen, leafCol, light, slice, phys, leafFlags);
+                }
+            }
         }
     }
 
@@ -1104,6 +1131,24 @@ public final class DistantHorizonsEngine {
                 (float) originX, (float) originZ,
                 op.vCount, op.iCount, wat.vCount, wat.iCount,
                 opStrips, watStrips, builtMeshlets);
+    }
+
+    private static boolean isArchitecturalStateId(int stateId) {
+        if (stateId <= 0) return false;
+        try {
+            var st = net.minecraft.world.level.block.Block.stateById(stateId);
+            if (st == null || st.isAir()) return false;
+            var blk = st.getBlock();
+            String key = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(blk).getPath();
+            return key.contains("planks") || key.contains("cobblestone") || key.contains("stone_bricks")
+                    || key.contains("terracotta") || key.contains("bricks") || key.contains("hay_block")
+                    || key.contains("stairs") || key.contains("slab") || key.contains("stripped_")
+                    || key.contains("wool") || key.contains("glass") || key.contains("door")
+                    || key.contains("cut_sandstone") || key.contains("smooth_sandstone") || key.contains("concrete")
+                    || key.contains("wall") || key.contains("fence") || key.contains("roof");
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static void appendSmoothGabledHouse(
@@ -1582,16 +1627,34 @@ public final class DistantHorizonsEngine {
                     }
 
                     float cellFallbackY = tile.cellTopY()[idx];
+                    // Detect REAL village/architectural structures (planks, cobble, bricks, terracotta, hay, logs, wool, doors, glass)
+                    // -> render crisp non-voxel flat/stepped roofs & vertical walls in their real colors instead of smoothed gray mounds!
+                    int solidStateId = tile.cellSolidId()[idx];
+                    boolean isArchBlock = isArchitecturalStateId(solidStateId);
                     float y00 = (tile.cornerValid()[c00] != 0) ? tile.cornerY()[c00] : cellFallbackY;
                     float y10 = (tile.cornerValid()[c10] != 0) ? tile.cornerY()[c10] : cellFallbackY;
                     float y01 = (tile.cornerValid()[c01] != 0) ? tile.cornerY()[c01] : cellFallbackY;
                     float y11 = (tile.cornerValid()[c11] != 0) ? tile.cornerY()[c11] : cellFallbackY;
-                    float avgNy = 0.25f * (vNy[c00] + vNy[c10] + vNy[c01] + vNy[c11]);
+                    if (isArchBlock) {
+                        // Keep crisp flat roofline/wall plateau height -> player can recognize village houses from kilometers away!
+                        y00 = cellFallbackY;
+                        y10 = cellFallbackY;
+                        y01 = cellFallbackY;
+                        y11 = cellFallbackY;
+                    } else if (!ctx.isFlat()) {
+                        // Clamp wild/corrupted corner spikes that cause jagged vertical triangle tears on terrain slopes!
+                        float maxDelta = Math.max(8.0f, step * 2.25f);
+                        y00 = Math.max(cellFallbackY - maxDelta, Math.min(cellFallbackY + maxDelta, y00));
+                        y10 = Math.max(cellFallbackY - maxDelta, Math.min(cellFallbackY + maxDelta, y10));
+                        y01 = Math.max(cellFallbackY - maxDelta, Math.min(cellFallbackY + maxDelta, y01));
+                        y11 = Math.max(cellFallbackY - maxDelta, Math.min(cellFallbackY + maxDelta, y11));
+                    }
+                    float avgNy = isArchBlock ? 1.0f : 0.25f * (vNy[c00] + vNy[c10] + vNy[c01] + vNy[c11]);
                     boolean isSnowy = (cf & DhWorldSampler.FLAG_SNOWY) != 0;
-                    boolean steepImmune = (cf & DhWorldSampler.FLAG_STEEP_IMMUNE) != 0;
+                    boolean steepImmune = isArchBlock || (cf & DhWorldSampler.FLAG_STEEP_IMMUNE) != 0;
                     boolean steepCliff = !steepImmune && avgNy < (isSnowy ? 0.50f : 0.68f);
 
-                    ResolvedMat surfaceMat = resolveMaterial(tile.cellSolidId()[idx], false, false, textureMode);
+                    ResolvedMat surfaceMat = resolveMaterial(solidStateId, false, false, textureMode);
                     ResolvedMat m = steepCliff ? cliffMat : surfaceMat;
                     int col = steepCliff
                             ? cliffRgba
@@ -1599,10 +1662,14 @@ public final class DistantHorizonsEngine {
 
                     int baseV = op.vCount;
                     op.ensureVerts(4, 6);
-                    op.putVert(baseV, x0, y00, z0, u0, v0, vNx[c00], vNy[c00], vNz[c00], col, fullDayLight, m.slice(), m.phys(), m.flags());
-                    op.putVert(baseV + 1, x1, y10, z0, u1, v0, vNx[c10], vNy[c10], vNz[c10], col, fullDayLight, m.slice(), m.phys(), m.flags());
-                    op.putVert(baseV + 2, x1, y11, z1, u1, v1, vNx[c11], vNy[c11], vNz[c11], col, fullDayLight, m.slice(), m.phys(), m.flags());
-                    op.putVert(baseV + 3, x0, y01, z1, u0, v1, vNx[c01], vNy[c01], vNz[c01], col, fullDayLight, m.slice(), m.phys(), m.flags());
+                    float n0x = isArchBlock ? 0f : vNx[c00], n0y = isArchBlock ? 1f : vNy[c00], n0z = isArchBlock ? 0f : vNz[c00];
+                    float n1x = isArchBlock ? 0f : vNx[c10], n1y = isArchBlock ? 1f : vNy[c10], n1z = isArchBlock ? 0f : vNz[c10];
+                    float n2x = isArchBlock ? 0f : vNx[c11], n2y = isArchBlock ? 1f : vNy[c11], n2z = isArchBlock ? 0f : vNz[c11];
+                    float n3x = isArchBlock ? 0f : vNx[c01], n3y = isArchBlock ? 1f : vNy[c01], n3z = isArchBlock ? 0f : vNz[c01];
+                    op.putVert(baseV, x0, y00, z0, u0, v0, n0x, n0y, n0z, col, fullDayLight, m.slice(), m.phys(), m.flags());
+                    op.putVert(baseV + 1, x1, y10, z0, u1, v0, n1x, n1y, n1z, col, fullDayLight, m.slice(), m.phys(), m.flags());
+                    op.putVert(baseV + 2, x1, y11, z1, u1, v1, n2x, n2y, n2z, col, fullDayLight, m.slice(), m.phys(), m.flags());
+                    op.putVert(baseV + 3, x0, y01, z1, u0, v1, n3x, n3y, n3z, col, fullDayLight, m.slice(), m.phys(), m.flags());
                     op.idx[op.iCount++] = baseV;
                     op.idx[op.iCount++] = baseV + 3;
                     op.idx[op.iCount++] = baseV + 2;
@@ -1611,11 +1678,46 @@ public final class DistantHorizonsEngine {
                     op.idx[op.iCount++] = baseV + 1;
                     op.vCount += 4;
 
-                    // Non-voxel smooth-shaded organic trees & pitched-roof structure silhouettes on real terrain!
-                    // Strictly skip steep cliffs (avgNy <= 0.72) so stone-textured cones NEVER grow on rock walls,
-                    // always use real surfaceMat (leaf) instead of cliffMat, and space trees organically with cell step!
-                    if (cellStep == 1 && !ctx.isFlat() && !ctx.isNether() && !ctx.isEnd() && !steepCliff && avgNy > 0.72f
-                            && (op.iCount / 6) < (maxQuadsBudget - 64)) {
+                    // Emit crisp architectural side walls when a real building sits above surrounding ground!
+                    if (isArchBlock && !ctx.isFlat()) {
+                        int wallCol = DhWorldSampler.argbToPackedRgba8(0xFFCDB996);
+                        if (gz > 0) {
+                            float ny = tile.cellTopY()[(gz - 1) * subN + gx];
+                            if (cellFallbackY - ny > 0.75f) {
+                                op.appendQuad(x1, cellFallbackY, z0, 0f, 0f, x0, cellFallbackY, z0, uRep, 0f,
+                                        x0, ny, z0, uRep, (cellFallbackY - ny) * 0.25f, x1, ny, z0, 0f, (cellFallbackY - ny) * 0.25f,
+                                        0f, 0f, -1f, wallCol, fullDayLight, surfaceMat.slice(), surfaceMat.phys(), surfaceMat.flags());
+                            }
+                        }
+                        if (gz + 1 < subN) {
+                            float ny = tile.cellTopY()[(gz + 1) * subN + gx];
+                            if (cellFallbackY - ny > 0.75f) {
+                                op.appendQuad(x0, cellFallbackY, z1, 0f, 0f, x1, cellFallbackY, z1, uRep, 0f,
+                                        x1, ny, z1, uRep, (cellFallbackY - ny) * 0.25f, x0, ny, z1, 0f, (cellFallbackY - ny) * 0.25f,
+                                        0f, 0f, 1f, wallCol, fullDayLight, surfaceMat.slice(), surfaceMat.phys(), surfaceMat.flags());
+                            }
+                        }
+                        if (gx > 0) {
+                            float ny = tile.cellTopY()[gz * subN + gx - 1];
+                            if (cellFallbackY - ny > 0.75f) {
+                                op.appendQuad(x0, cellFallbackY, z0, 0f, 0f, x0, cellFallbackY, z1, vRep, 0f,
+                                        x0, ny, z1, vRep, (cellFallbackY - ny) * 0.25f, x0, ny, z0, 0f, (cellFallbackY - ny) * 0.25f,
+                                        -1f, 0f, 0f, wallCol, fullDayLight, surfaceMat.slice(), surfaceMat.phys(), surfaceMat.flags());
+                            }
+                        }
+                        if (gx + 1 < subN) {
+                            float ny = tile.cellTopY()[gz * subN + gx + 1];
+                            if (cellFallbackY - ny > 0.75f) {
+                                op.appendQuad(x1, cellFallbackY, z1, 0f, 0f, x1, cellFallbackY, z0, vRep, 0f,
+                                        x1, ny, z0, vRep, (cellFallbackY - ny) * 0.25f, x1, ny, z1, 0f, (cellFallbackY - ny) * 0.25f,
+                                        1f, 0f, 0f, wallCol, fullDayLight, surfaceMat.slice(), surfaceMat.phys(), surfaceMat.flags());
+                            }
+                        }
+                    }
+
+                    // Non-voxel smooth-shaded organic LOD-scaled trees with alpha-cutout foliage on real terrain!
+                    if (cellStep == 1 && !isArchBlock && !ctx.isFlat() && !ctx.isNether() && !ctx.isEnd() && !steepCliff && avgNy > 0.72f
+                            && (op.iCount / 6) < (maxQuadsBudget - 128)) {
                         int canopyH = tile.cellCanopy()[idx] & 0xFF;
                         int cellHash = DhWorldSampler.hashXZ(wcx, wcz);
                         int treeDensityMask = (step <= 2.5f) ? 7 : ((step <= 5.0f) ? 3 : 1);
@@ -1625,29 +1727,15 @@ public final class DistantHorizonsEngine {
                             float jitterZ = (((cellHash >>> 8) & 7) - 3.5f) * (step * 0.08f);
                             float cxTree = 0.5f * (x0 + x1) + jitterX;
                             float czTree = 0.5f * (z0 + z1) + jitterZ;
-                            float crownRadius = Math.max(1.8f, Math.min(Math.max(3.6f, step * 0.72f), 2.2f + (canopyH * 0.28f)));
-                            float crownHeight = Math.max(3.0f, canopyH * 1.15f);
+                            float crownRadius = Math.max(1.8f, Math.min(Math.max(3.8f, step * 0.75f), 2.3f + (canopyH * 0.30f)));
+                            float crownHeight = Math.max(3.2f, canopyH * 1.18f);
                             float trunkTop = groundY + Math.max(1.4f, crownHeight * 0.32f);
                             int gShift = Math.max(0x42, Math.min(0x6E, 0x56 + ((cellHash & 0x1F) - 16)));
                             int leafTint = DhWorldSampler.argbToPackedRgba8(0xFF2E0024 | (gShift << 8));
                             int trunkTint = DhWorldSampler.argbToPackedRgba8(0xFF5A3E28);
                             appendSmoothTreeSilhouette(op, cxTree, groundY, czTree, trunkTop, crownRadius, crownHeight,
-                                    leafTint, trunkTint, fullDayLight, surfaceMat.slice(), surfaceMat.phys(), surfaceMat.flags());
-                        } else if (!hasWater && !hasLava && !isSnowy && nodeSize <= 128 && avgNy > 0.88f) {
-                            // Deterministic rural village/structure cottage silhouette on flat habitable plains/meadows
-                            int structHash = DhWorldSampler.hashXZ(wcx >> 4, wcz >> 4);
-                            if ((structHash & 0x1FF) == 0 && (DhWorldSampler.hashXZ(wcx, wcz) & 0x07) == 0) {
-                                float groundY = 0.25f * (y00 + y10 + y01 + y11);
-                                float cxH = 0.5f * (x0 + x1);
-                                float czH = 0.5f * (z0 + z1);
-                                float hw = Math.max(2.6f, Math.min(4.8f, step * 0.65f));
-                                float wallH = 3.2f + (structHash & 3) * 0.6f;
-                                float roofH = 2.4f + ((structHash >> 3) & 3) * 0.45f;
-                                int wallCol = DhWorldSampler.argbToPackedRgba8(0xFFCBB692);
-                                int roofCol = DhWorldSampler.argbToPackedRgba8(0xFF6E472B);
-                                appendSmoothGabledHouse(op, cxH, groundY, czH, hw, wallH, roofH,
-                                        wallCol, roofCol, fullDayLight, cliffMat.slice(), cliffMat.phys(), cliffMat.flags());
-                            }
+                                    leafTint, trunkTint, fullDayLight, surfaceMat.slice(), surfaceMat.phys(), surfaceMat.flags(),
+                                    this.lodLevels, this.lodResolutionScale, step);
                         }
                     }
 
@@ -1843,7 +1931,7 @@ public final class DistantHorizonsEngine {
             return;
         }
         VulkanContext ctx = VulkanContext.getInstance();
-        if (!ctx.isInitialized() || !ctx.isRayTracingEnabled()) {
+        if (!ctx.isInitialized()) {
             return;
         }
         var prof = net.chiretallyn.jing_zero.profiler.JzProfilerManager.getInstance();

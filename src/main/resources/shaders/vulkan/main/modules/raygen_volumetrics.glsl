@@ -292,18 +292,23 @@ float vklBillowFbm(vec3 p, float t) {
 
 vec3 evaluateBlackbodyFireColor(float temp) {
     float t = max(0.0, temp);
-    vec3 crimson = vec3(0.95, 0.08, 0.01);
-    vec3 orange = vec3(2.40, 0.62, 0.06);
-    vec3 gold = vec3(4.80, 2.60, 0.55);
-    vec3 white = vec3(8.50, 7.60, 5.80);
-    if (t < 0.45) {
-        return mix(vec3(0.0), crimson, smoothstep(0.04, 0.45, t));
-    } else if (t < 1.05) {
-        return mix(crimson, orange, (t - 0.45) / 0.60);
-    } else if (t < 1.75) {
-        return mix(orange, gold, (t - 1.05) / 0.70);
+    vec3 ember = vec3(0.85, 0.09, 0.01);
+    vec3 crimson = vec3(1.65, 0.24, 0.02);
+    vec3 orange = vec3(2.85, 0.82, 0.08);
+    vec3 gold = vec3(4.60, 2.35, 0.42);
+    vec3 white = vec3(7.20, 6.40, 4.90);
+    // Physically realistic soot-rich combustion curve: deep fiery amber/orange dominate;
+    // blinding white ONLY appears at true high-power detonation core temperatures (t > 2.6)!
+    if (t < 0.35) {
+        return mix(vec3(0.0), ember, smoothstep(0.04, 0.35, t));
+    } else if (t < 0.85) {
+        return mix(ember, crimson, (t - 0.35) / 0.50);
+    } else if (t < 1.55) {
+        return mix(crimson, orange, (t - 0.85) / 0.70);
+    } else if (t < 2.55) {
+        return mix(orange, gold, (t - 1.55) / 1.00);
     }
-    return mix(gold, white, clamp((t - 1.75) / 1.10, 0.0, 1.0));
+    return mix(gold, white, clamp((t - 2.55) / 1.90, 0.0, 1.0));
 }
 
 vec4 evaluateOpenVklSmokeDustFire(
@@ -319,33 +324,45 @@ vec4 evaluateOpenVklSmokeDustFire(
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
 
-    vec3 boxHalf = vec3(160.0, 80.0, 160.0);
-    vec3 boxMin = camera.camPos.xyz - boxHalf;
-    vec3 boxMax = camera.camPos.xyz + boxHalf;
+    vec3 volMin = (camera.vklVolumeOrigin.w > 0.5)
+    ? camera.vklVolumeOrigin.xyz
+    : (camera.camPos.xyz - vec3(160.0, 80.0, 160.0));
+    vec3 volMax = volMin + vec3(320.0, 160.0, 320.0);
+    vec3 boxMin = volMin;
+    vec3 boxMax = volMax;
+    // Intersect strictly against the tight active plume/dust AABB when populated ->
+    // 32-48 fine sub-meter steps concentrated directly on the explosion instead of 30m pancake slices!
+    bool hasTightBounds = (camera.vklPlumeBoundsMin.w > 0.5);
+    if (hasTightBounds) {
+        boxMin = max(volMin, camera.vklPlumeBoundsMin.xyz - vec3(2.5));
+        boxMax = min(volMax, camera.vklPlumeBoundsMax.xyz + vec3(2.5));
+    }
+
     vec3 invDir = 1.0 / mix(rayDir, vec3(1e-6), lessThan(abs(rayDir), vec3(1e-6)));
     vec3 t0s = (boxMin - rayOrigin) * invDir;
     vec3 t1s = (boxMax - rayOrigin) * invDir;
     vec3 tSmall = min(t0s, t1s);
     vec3 tBig = max(t0s, t1s);
-    float tEnter = max(0.20, max(tSmall.x, max(tSmall.y, tSmall.z)));
+    float tEnter = max(0.15, max(tSmall.x, max(tSmall.y, tSmall.z)));
     float tExit = min(min(primaryHitT, 240.0), min(tBig.x, min(tBig.y, tBig.z)));
     if (tExit <= tEnter + 0.05) {
         return vec4(0.0, 0.0, 0.0, 1.0);
     }
 
-    int steps = max(4, min(24, stepCount));
     float span = tExit - tEnter;
+    int targetSteps = hasTightBounds ? max(32, min(48, int(ceil(span * 1.45)))) : max(12, min(28, stepCount * 2));
+    int steps = max(12, min(48, targetSteps));
     float dt = span / float(steps);
 
     float sunElev = clamp(sunDirNorm.y, -0.25, 1.0);
     float dayFactor = smoothstep(-0.12, 0.25, sunElev);
-    vec3 sunCol = mix(vec3(0.09, 0.12, 0.22), mix(vec3(1.15, 0.62, 0.34), vec3(1.35, 1.28, 1.18), smoothstep(0.05, 0.45, sunElev)), dayFactor);
-    vec3 ambCol = mix(vec3(0.04, 0.06, 0.11), vec3(0.28, 0.35, 0.48), dayFactor);
+    vec3 sunCol = mix(vec3(0.10, 0.13, 0.24), mix(vec3(1.18, 0.62, 0.34), vec3(1.42, 1.32, 1.20), smoothstep(0.05, 0.45, sunElev)), dayFactor);
+    vec3 ambCol = mix(vec3(0.035, 0.050, 0.095), vec3(0.24, 0.30, 0.42), dayFactor);
 
     float cosTheta = dot(rayDir, sunDirNorm);
-    float hgG = 0.52;
+    float hgG = 0.56;
     float hgPhase = (1.0 - hgG * hgG) / (4.0 * 3.14159265 * pow(max(0.05, 1.0 + hgG * hgG - 2.0 * hgG * cosTheta), 1.5));
-    float forwardGain = 0.55 + clamp(hgPhase * 2.2, 0.0, 2.2);
+    float forwardGain = 0.48 + clamp(hgPhase * 2.1, 0.0, 2.0);
 
     vec3 accumRad = vec3(0.0);
     float transmittance = 1.0;
@@ -357,24 +374,30 @@ vec4 evaluateOpenVklSmokeDustFire(
         if (rawProbe.r < 0.002 && rawProbe.g < 0.004) {
             continue;
         }
-        // Fast trigonometric curl warp + 2-octave billow (cuts per-step noise ALU ~4.5x during Wither blast barrages!)
-        vec3 wp = p * 0.52 + vec3(0.0, -timeSec * 0.95, 0.0);
+        // Multi-scale turbulent curl warp + 3-octave pyroclastic cauliflower billowing (matches real detonation plumes)
+        vec3 wp = p * 0.48 + vec3(0.0, -timeSec * 1.15, 0.0);
         vec3 warp = vec3(
-            sin(wp.y * 1.7 + cos(wp.z * 1.3)),
-            cos(wp.x * 1.5 - sin(wp.z * 1.4)),
-            sin(wp.x * 1.3 + cos(wp.y * 1.6))
-        ) * 0.75;
-        vec4 vkl = sampleOpenVklVolumeRGBA(p + warp);
-        float rawDens = vkl.r;
+            sin(wp.y * 1.65 + cos(wp.z * 1.35)),
+            cos(wp.x * 1.45 - sin(wp.z * 1.40)),
+            sin(wp.x * 1.25 + cos(wp.y * 1.55))
+        ) * 0.85;
+        vec4 vkl = sampleOpenVklVolumeRGBA(p + warp * 0.85);
+        float rawDens = max(rawProbe.r * 0.35, vkl.r);
         float rawFire = vkl.g;
         if (rawDens < 0.004 && rawFire < 0.008) {
             continue;
         }
 
-        float detail = vklBillowFbm(p + warp * 0.5, timeSec);
-        float effDens = rawDens * mix(0.42, 1.62, detail);
-        float fireRipple = (rawFire > 0.008) ? (0.5 + 0.5 * sin(p.y * 2.1 - timeSec * 7.5 + detail * 4.2)) : 0.0;
-        float effFire = rawFire * mix(0.65, 1.75, fireRipple);
+        // 3D pyroclastic lobe modulation: carves crisp billowing cauliflower folds instead of smooth fog sheets!
+        float billowA = vklBillowFbm(p * 1.15 + warp * 0.65, timeSec);
+        float billowB = vklNoise3(p * 2.45 - vec3(0.0, timeSec * 1.85, 0.0));
+        float cauliflower = smoothstep(0.18, 0.86, billowA * 0.70 + billowB * 0.30);
+        float effDens = rawDens * mix(0.28, 1.85, cauliflower);
+
+        // Fire peeks incandescently through deep fissures inside billowing charcoal soot!
+        float fissureMask = smoothstep(0.72, 0.14, cauliflower);
+        float fireRipple = (rawFire > 0.008) ? (0.55 + 0.45 * sin(p.y * 2.6 - timeSec * 9.5 + billowA * 5.2)) : 0.0;
+        float effFire = rawFire * mix(0.45, 1.65, fireRipple) * (0.45 + 0.90 * fissureMask);
 
         float lum = vkl.b;
         float warmth = vkl.a;
@@ -383,22 +406,27 @@ vec4 evaluateOpenVklSmokeDustFire(
             clamp(1.0 + warmth * 0.06, 0.80, 1.15),
             clamp(1.0 - warmth * 0.32, 0.58, 1.32)
         );
-        vec3 smokeAlbedo = clamp(dustTint * lum, vec3(0.04), vec3(0.96));
+        vec3 smokeAlbedo = clamp(dustTint * lum, vec3(0.035), vec3(0.92));
 
-        vec4 sunProbe = sampleOpenVklVolumeRGBA(p + sunDirNorm * 2.2);
-        float selfShadow = exp(-sunProbe.r * 1.45);
+        // Dual-step directional self-shadowing gives dramatic bright sunlit billows & dark charcoal undersides
+        vec4 sunProbeA = sampleOpenVklVolumeRGBA(p + sunDirNorm * 1.6);
+        vec4 sunProbeB = sampleOpenVklVolumeRGBA(p + sunDirNorm * 4.2);
+        float selfShadow = exp(-(sunProbeA.r * 1.35 + sunProbeB.r * 0.95));
 
         vec3 fireGlow = evaluateBlackbodyFireColor(effFire);
-        vec3 scatterColor = smokeAlbedo * (ambCol + sunCol * (selfShadow * forwardGain) + fireGlow * 0.38);
+        // Powder-like internal scattering lights deep smoke folds from the explosion's own fireball!
+        float innerFireScatter = clamp(vkl.g * 0.55 + rawFire * 0.35, 0.0, 2.2) * (0.35 + 0.65 * fissureMask);
+        vec3 scatterColor = smokeAlbedo * (ambCol + sunCol * (selfShadow * forwardGain))
+        + mix(vec3(1.15, 0.26, 0.03), vec3(2.40, 0.95, 0.16), fissureMask) * innerFireScatter * (0.45 + 0.55 * (1.0 - selfShadow));
 
-        float sigmaT = effDens * max(0.24, 1.0 - effFire * 0.45) * 0.64;
+        float sigmaT = effDens * max(0.32, 1.0 - effFire * 0.22) * 0.92;
         float stepTrans = exp(-sigmaT * dt);
         float scatterWeight = (1.0 - stepTrans);
 
-        accumRad += transmittance * (scatterColor * scatterWeight + fireGlow * (effFire * 1.55 * dt));
+        accumRad += transmittance * (scatterColor * scatterWeight + fireGlow * (effFire * 1.15 * dt));
         transmittance *= stepTrans;
 
-        if (transmittance < 0.02) {
+        if (transmittance < 0.015) {
             break;
         }
     }
@@ -582,9 +610,23 @@ vec3 evaluate3DPrecipitationAndLightning(
 
     float radii[4] = float[4](2.4, 5.2, 9.6, 16.0);
     vec3 precipAccum = vec3(0.0);
-    vec3 rainLit = mix(vec3(0.16, 0.22, 0.32), vec3(0.75, 0.84, 0.94), dayVis) + vec3(0.65, 0.85, 1.35) * flash;
-    vec3 snowLit = mix(vec3(0.32, 0.42, 0.60), vec3(1.18, 1.24, 1.32), dayVis) + vec3(0.85, 1.0, 1.45) * flash;
+    // Physical O2/N2 atmospheric ionization spectrum (pale cyan-blue-purple lightning glow!)
+    vec3 ionCyanBluePurple = mix(vec3(0.45, 0.85, 1.0), vec3(0.76, 0.52, 1.0), 0.38);
+    vec3 rainLit = mix(vec3(0.16, 0.22, 0.32), vec3(0.75, 0.84, 0.94), dayVis) + ionCyanBluePurple * (flash * 1.45);
+    vec3 snowLit = mix(vec3(0.32, 0.42, 0.60), vec3(1.18, 1.24, 1.32), dayVis) + ionCyanBluePurple * (flash * 1.65);
     vec3 sandLit = mix(vec3(0.30, 0.22, 0.14), vec3(1.15, 0.88, 0.52), dayVis) * 0.85;
+
+    // Dramatic upper-sky intracloud sheet-lightning & ionized O2/N2 halo blooms during lightning flashes!
+    if (flash > 0.02 && rayDir.y > -0.05) {
+        float skyBloom = smoothstep(-0.05, 0.45, rayDir.y);
+        float cellHash = vklNoise3(vec3(rayDir.xz * 3.8, floor(timeSec * 5.0) * 0.73));
+        float sheetLobe = smoothstep(0.32, 0.85, cellHash);
+        // Subtle branching fork flash across storm canopy
+        float boltRidge = 1.0 - abs(sin(rayDir.x * 18.0 + rayDir.z * 9.0 + vklNoise3(rayDir * 14.0 + floor(timeSec * 8.0)) * 5.0));
+        float forkGlow = pow(clamp(boltRidge, 0.0, 1.0), 16.0) * smoothstep(0.12, 0.65, rayDir.y);
+        vec3 coreWhite = vec3(0.92, 0.96, 1.0);
+        precipAccum += (ionCyanBluePurple * (0.42 + 0.85 * sheetLobe) * skyBloom + mix(ionCyanBluePurple, coreWhite, 0.65) * forkGlow * 2.8) * flash;
+    }
 
     for (int l = 0; l < 4; l++) {
         float rad = radii[l];

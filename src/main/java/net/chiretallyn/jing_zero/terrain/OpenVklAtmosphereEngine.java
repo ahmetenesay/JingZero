@@ -102,6 +102,19 @@ public final class OpenVklAtmosphereEngine {
     private volatile boolean weatherMistWasActive = false;
     private volatile float lastUpdateTimeSec = 0.0f;
 
+    // Exact snapshot-anchored volume origin & tight active plume world AABB (ZERO camera-drag/world-drift!)
+    private volatile float pendingOriginX = 0.0f, pendingOriginY = 0.0f, pendingOriginZ = 0.0f;
+    private volatile float uploadedOriginX = 0.0f, uploadedOriginY = 0.0f, uploadedOriginZ = 0.0f;
+    private volatile boolean uploadedOriginValid = false;
+    private volatile float pendingMinX = 0.0f, pendingMinY = 0.0f, pendingMinZ = 0.0f;
+    private volatile float pendingMaxX = 0.0f, pendingMaxY = 0.0f, pendingMaxZ = 0.0f;
+    private volatile int pendingPlumeCount = 0;
+    private volatile float pendingMaxPower = 0.0f;
+    private volatile float uploadedMinX = 0.0f, uploadedMinY = 0.0f, uploadedMinZ = 0.0f;
+    private volatile float uploadedMaxX = 0.0f, uploadedMaxY = 0.0f, uploadedMaxZ = 0.0f;
+    private volatile int uploadedPlumeCount = 0;
+    private volatile float uploadedMaxPower = 0.0f;
+
     private static void accumulateEventsAtVoxel(
             SmokePlume[] plumes,
             DustPuff[] puffs,
@@ -132,18 +145,31 @@ public final class OpenVklAtmosphereEngine {
             float horiz2 = dx * dx + dz * dz;
             float cutoff = rad * 2.45f;
 
-            // (A) Rising buoyant mushroom cap (wide oblate dome + toroidal vortex rim)
+            // (A) Multi-lobed pyroclastic billowing mushroom cap (HardwareTrng-seeded cauliflower lobes + toroidal vortex rim)
             float capDens = 0.0f;
-            if (horiz2 + dy * dy * 1.4f <= cutoff * cutoff) {
-                float normR2 = (horiz2 + dy * dy * 2.25f) / Math.max(0.25f, rad * rad);
-                float falloff = (float) Math.exp(-normR2 * 1.35f);
-                // Toroidal rim thickening for mushroom cap overhang
+            float lobeSeedA = p.curlSeed;
+            float lobeSeedB = p.curlSeed * 2.371f + 1.91f;
+            if (horiz2 + dy * dy * 1.35f <= cutoff * cutoff) {
+                float normR2 = (horiz2 + dy * dy * 1.95f) / Math.max(0.25f, rad * rad);
+                float baseDome = (float) Math.exp(-normR2 * 1.25f);
+                // 3 asymmetric turbulent billowing sub-lobes matching real detonation photography
+                float lobeAccum = baseDome * 0.72f;
+                for (int li = 0; li < 3; li++) {
+                    double ang = lobeSeedA + li * 2.0943951 + Math.sin(age * 0.55f + li) * 0.25;
+                    float offR = rad * (0.28f + 0.14f * ((li == 1) ? 1.0f : 0.7f));
+                    float ldx = dx - (float) Math.cos(ang) * offR;
+                    float ldy = dy - rad * (0.12f * (li - 1));
+                    float ldz = dz - (float) Math.sin(ang) * offR;
+                    float lRad = rad * (0.58f + 0.10f * li);
+                    float lNorm2 = (ldx * ldx + ldy * ldy * 1.45f + ldz * ldz) / Math.max(0.25f, lRad * lRad);
+                    lobeAccum = Math.max(lobeAccum, (float) Math.exp(-lNorm2 * 1.55f) * 1.05f);
+                }
                 float hDist = (float) Math.sqrt(Math.max(0.0f, horiz2));
-                float rimDist = hDist - rad * 0.62f;
-                float rimBoost = 1.0f + 0.55f * powerScale * (float) Math.exp(-(rimDist * rimDist + dy * dy * 2.2f) / Math.max(0.3f, rad * rad * 0.22f));
-                float curl = (float) (0.64 + 0.36 * Math.sin(wx * 0.42f + p.curlSeed + age * 1.8f)
-                        * Math.cos(wz * 0.40f - wy * 0.36f + age * 1.4f));
-                capDens = p.peakDensity * env * falloff * rimBoost * curl;
+                float rimDist = hDist - rad * 0.60f;
+                float rimBoost = 1.0f + 0.52f * powerScale * (float) Math.exp(-(rimDist * rimDist + dy * dy * 2.0f) / Math.max(0.3f, rad * rad * 0.24f));
+                float curl = (float) (0.58 + 0.42 * Math.sin(wx * 0.52f + lobeSeedB + age * 1.7f)
+                        * Math.cos(wz * 0.49f - wy * 0.44f + age * 1.3f));
+                capDens = p.peakDensity * env * lobeAccum * rimBoost * curl;
             }
 
             // (B) Towering Mushroom Stem / Rising Column connecting blast origin to cap
@@ -151,57 +177,50 @@ public final class OpenVklAtmosphereEngine {
             if (p.initialRadius >= 2.2f && wy >= (float) p.originY - 1.5f && wy <= cy + rad * 0.15f) {
                 float stemHeight = Math.max(1.0f, cy - (float) p.originY);
                 float hFrac = Math.max(0.0f, Math.min(1.0f, (wy - (float) p.originY) / stemHeight));
-                float stemRad = Math.max(1.8f, p.initialRadius * (0.28f + 0.14f * lifeFrac)) * (1.20f - 0.32f * hFrac + 0.24f * hFrac * hFrac);
-                float stemWobbleX = (float) Math.sin(wy * 0.28f - age * 2.0f + p.curlSeed) * 0.65f * powerScale;
-                float stemWobbleZ = (float) Math.cos(wy * 0.26f - age * 1.8f + p.curlSeed) * 0.65f * powerScale;
+                float stemRad = Math.max(1.6f, p.initialRadius * (0.26f + 0.12f * lifeFrac)) * (1.18f - 0.30f * hFrac + 0.22f * hFrac * hFrac);
+                float stemWobbleX = (float) Math.sin(wy * 0.30f - age * 2.0f + p.curlSeed) * 0.72f * powerScale;
+                float stemWobbleZ = (float) Math.cos(wy * 0.27f - age * 1.8f + p.curlSeed) * 0.72f * powerScale;
                 float sdx = (wx - ((float) p.originX + windVelX * age * 0.35f * hFrac + stemWobbleX));
                 float sdz = (wz - ((float) p.originZ + windVelZ * age * 0.35f * hFrac + stemWobbleZ));
                 float sHoriz2 = sdx * sdx + sdz * sdz;
-                if (sHoriz2 <= stemRad * stemRad * 3.0f) {
+                if (sHoriz2 <= stemRad * stemRad * 2.8f) {
                     float sFalloff = (float) Math.exp(-(sHoriz2) / Math.max(0.35f, stemRad * stemRad));
-                    float sCurl = (float) (0.70 + 0.30 * Math.sin(wy * 0.55f - age * 2.8f + p.curlSeed));
-                    stemDens = p.peakDensity * 0.92f * env * sFalloff * sCurl;
+                    float sCurl = (float) (0.66 + 0.34 * Math.sin(wy * 0.62f - age * 2.6f + lobeSeedB));
+                    stemDens = p.peakDensity * 0.90f * env * sFalloff * sCurl;
                 }
             }
 
             float smokeD = Math.max(capDens, stemDens);
-            // Real 3D Fireball + Rising Flame Tongues + Mushroom Underside Glow (evaluated independently so flames lick out of smoke!)
+            // Short-lived TRNG-shaped combustion fireball + glowing fissures peeking out of dark charcoal soot!
             float fireEnv = p.currentFireEnvelope(nowSec);
             float fireD = 0.0f;
             if (fireEnv > 0.004f) {
-                float fireCutoff = rad * 1.75f;
-                if (horiz2 <= fireCutoff * fireCutoff && wy >= (float) p.originY - 1.5f && wy <= cy + rad * 0.65f) {
-                    float fCenterY = (float) p.originY + Math.min(rad * 0.65f, (cy - (float) p.originY) * 0.42f);
+                float fireCutoff = rad * 1.45f;
+                if (horiz2 <= fireCutoff * fireCutoff && wy >= (float) p.originY - 1.2f && wy <= cy + rad * 0.45f) {
+                    float fCenterY = (float) p.originY + Math.min(rad * 0.50f, (cy - (float) p.originY) * 0.35f);
                     float fDy = wy - fCenterY;
-                    float fRad = Math.max(1.2f, rad * (0.68f + 0.14f * (float) Math.sin(age * 6.5f + p.curlSeed)));
-                    float fNorm2 = (horiz2 + fDy * fDy * 0.62f) / (fRad * fRad);
-                    float coreFire = (float) Math.exp(-fNorm2 * 1.35f);
+                    float fRad = Math.max(1.0f, p.initialRadius * (0.58f + 0.28f * (float) Math.sqrt(Math.min(1.5f, age))));
+                    float fNorm2 = (horiz2 + fDy * fDy * 0.75f) / (fRad * fRad);
+                    float coreFire = (float) Math.exp(-fNorm2 * 1.65f);
 
-                    // Rising roaring flame column from blast center up into mushroom cap
-                    float colRad = Math.max(0.9f, p.initialRadius * (0.48f + 0.18f * lifeFrac));
-                    float hFracFire = Math.max(0.0f, Math.min(1.0f, (wy - (float) p.originY) / Math.max(1.0f, cy - (float) p.originY)));
-                    float colFalloff = (float) Math.exp(-horiz2 / (colRad * colRad)) * (1.0f - 0.35f * hFracFire);
-
-                    // Animated turbulent flame tongues (azimuthal + vertical upward lick)
                     double angle = Math.atan2(dz, dx);
-                    float tongues = (float) (0.58 + 0.42 * Math.sin(angle * 5.0 + wy * 0.72f - age * 8.5f + p.curlSeed)
-                            * Math.cos(wx * 0.85f - wz * 0.85f - age * 6.2f));
-                    float flicker = (float) (0.74 + 0.26 * Math.sin(wx * 1.15f - wy * 1.35f + age * 11.0f + p.curlSeed));
-                    fireD = p.peakFireTemp * fireEnv * Math.max(coreFire, colFalloff * 0.85f) * tongues * flicker;
+                    float tongues = (float) (0.52 + 0.48 * Math.sin(angle * 4.0 + wy * 0.85f - age * 10.5f + lobeSeedA)
+                            * Math.cos(wx * 0.95f - wz * 0.90f - age * 7.2f + lobeSeedB));
+                    float flicker = (float) (0.72 + 0.28 * Math.sin(wx * 1.25f - wy * 1.45f + age * 13.0f + lobeSeedA));
+                    fireD = p.peakFireTemp * fireEnv * coreFire * tongues * flicker;
                 }
             }
 
             if (smokeD > 0.002f || fireD > 0.004f) {
-                // Carve heavy soot slightly inside the hottest flame core so fire burns visibly through smoke
-                float effectiveSmokeD = (fireD > 0.35f)
-                        ? smokeD * Math.max(0.28f, 1.0f - fireD * 0.20f)
+                // Carve deep soot pockets minimally so fire glows through dense dark charcoal billows (never a white cylinder!)
+                float effectiveSmokeD = (fireD > 0.55f)
+                        ? smokeD * Math.max(0.45f, 1.0f - fireD * 0.14f)
                         : smokeD;
-                // Super-dense matte dark-gray smoke (neutral warmth=0.0 so smoke is rich charcoal/dark-gray)
-                float sootLum = Math.min(0.18f, 0.08f + 0.03f * powerScale + 0.05f * (1.0f - env));
+                // Rich matte dark charcoal soot (low albedo lum = 0.06..0.14 matching real pyroclastic detonation clouds)
+                float sootLum = Math.min(0.15f, 0.06f + 0.025f * powerScale + 0.045f * (1.0f - env));
                 totalDens += effectiveSmokeD;
                 totalFire += fireD;
                 weightedLum += effectiveSmokeD * sootLum;
-                // Keep warmth near 0.0 for matte dark gray smoke; fireGlow provides warm lighting from inside
             }
 
             // (C) Expanding low-altitude ground shockwave dust torus (first 4.5 seconds)
@@ -327,18 +346,20 @@ public final class OpenVklAtmosphereEngine {
         if (!cfg.explosionSmokeVklEnabled) {
             return;
         }
-        float r = Math.max(2.6f, Math.min(38.0f, 1.8f + explosionRadius * 0.52f + Math.min(2.5f, brokenBlocksCount * 0.02f)));
-        float lifeSec = 14.0f + Math.min(76.0f, explosionRadius * 1.45f);
-        float powerBoost = Math.max(0.8f, Math.min(3.5f, explosionRadius / 3.5f));
-        float density = (3.10f + 0.85f * powerBoost) * cfg.explosionSmokeDensityScale;
-        float fireTemp = (3.40f + 1.05f * powerBoost) * cfg.explosionSmokeDensityScale;
-        float rise = 4.5f + Math.min(22.0f, explosionRadius * 0.42f);
-        float seed = (float) (ThreadLocalRandom.current().nextDouble() * 6.2831853);
+        float r = Math.max(2.4f, Math.min(34.0f, 1.6f + explosionRadius * 0.48f + Math.min(2.2f, brokenBlocksCount * 0.015f)));
+        float lifeSec = 10.0f + Math.min(44.0f, explosionRadius * 1.25f);
+        float powerBoost = Math.max(0.55f, Math.min(3.5f, explosionRadius / 4.0f));
+        float density = (3.45f + 0.90f * powerBoost) * cfg.explosionSmokeDensityScale;
+        // Scale white-hot core strictly with blast power: TNT (power=4) burns orange-gold (~2.15), huge blasts (>=8) hit white-hot!
+        float fireTemp = Math.min(3.6f, (1.35f + 0.82f * powerBoost) * cfg.explosionSmokeDensityScale);
+        float rise = 3.8f + Math.min(18.0f, explosionRadius * 0.38f);
+        // Hardware TRNG-seeded pyroclastic morphology & combustion phase
+        float seed = (float) (net.chiretallyn.jing_zero.hardware.HardwareTrng.nextDouble01() * 6.2831853);
         synchronized (smokeLock) {
             while (smokePlumes.size() >= MAX_SMOKE_PLUMES) {
                 smokePlumes.remove(0);
             }
-            smokePlumes.add(new SmokePlume(x, y, z, r, lastUpdateTimeSec, lifeSec, density, fireTemp, rise, seed));
+            smokePlumes.add(new SmokePlume(x, y, z, r, lastUpdateTimeSec, lifeSec, density, fireTemp, rise, seed, explosionRadius));
             while (shockwaves.size() >= MAX_SMOKE_PLUMES) {
                 shockwaves.remove(0);
             }
@@ -346,6 +367,95 @@ public final class OpenVklAtmosphereEngine {
             smokeFinalZeroFlushPending = true;
         }
         lastDispatchFrame = -1000L;
+    }
+
+    /**
+     * Emits a compact trailing dark-soot/ember puff behind flying BEPU explosion shrapnel (comet trail).
+     */
+    public void spawnShrapnelTrailSmoke(double x, double y, double z, float heat01) {
+        JZPhysicsConfig cfg = JZPhysicsConfig.getInstance();
+        if (!cfg.explosionSmokeVklEnabled) {
+            return;
+        }
+        float h = Math.max(0.0f, Math.min(1.0f, heat01));
+        float lum = 0.08f + 0.14f * (1.0f - h);
+        float warmth = 0.25f * h;
+        float density = (0.85f + 0.65f * h) * cfg.explosionSmokeDensityScale;
+        float lifeSec = 0.95f + (float) net.chiretallyn.jing_zero.hardware.HardwareTrng.nextDouble01() * 0.85f;
+        float fire = h * 0.65f;
+        float seed = (float) (net.chiretallyn.jing_zero.hardware.HardwareTrng.nextDouble01() * 6.2831853);
+        synchronized (smokeLock) {
+            while (dustPuffs.size() >= MAX_DUST_PUFFS) {
+                dustPuffs.remove(0);
+            }
+            dustPuffs.add(new DustPuff(x, y, z, lastUpdateTimeSec, lifeSec, density, lum, warmth, fire, seed));
+            smokeFinalZeroFlushPending = true;
+        }
+        lastDispatchFrame = -1000L;
+    }
+
+    /**
+     * Fills exact snapshot volume world origin + tight active plume/dust AABB (12 floats):
+     * out12[0..2] = uploaded volume min corner world origin, out12[3] = valid (>0.5),
+     * out12[4..6] = active bounds min, out12[7] = active plume count,
+     * out12[8..10] = active bounds max, out12[11] = max active explosion power.
+     */
+    public void fillVolumeAnchorUniforms(float[] out12) {
+        if (out12 == null || out12.length < 12) return;
+        if (!uploadedOriginValid || !gpuVolumeReady) {
+            Arrays.fill(out12, 0.0f);
+            return;
+        }
+        out12[0] = uploadedOriginX;
+        out12[1] = uploadedOriginY;
+        out12[2] = uploadedOriginZ;
+        out12[3] = 1.0f;
+        out12[4] = uploadedMinX;
+        out12[5] = uploadedMinY;
+        out12[6] = uploadedMinZ;
+        out12[7] = (float) uploadedPlumeCount;
+        out12[8] = uploadedMaxX;
+        out12[9] = uploadedMaxY;
+        out12[10] = uploadedMaxZ;
+        out12[11] = uploadedMaxPower;
+    }
+
+    /**
+     * Fills strongest live explosion fireball dynamic light (8 floats):
+     * out8[0..2] = world center, out8[3] = light radius (<=0 inactive),
+     * out8[4..6] = blackbody linear RGB, out8[7] = HDR intensity.
+     */
+    public void fillActiveFireLightUniforms(float[] out8) {
+        if (out8 == null || out8.length < 8) return;
+        Arrays.fill(out8, 0.0f);
+        float nowSec = this.lastUpdateTimeSec;
+        synchronized (smokeLock) {
+            SmokePlume best = null;
+            float bestPow = 0.0f;
+            for (SmokePlume p : smokePlumes) {
+                float fe = p.currentFireEnvelope(nowSec);
+                if (fe <= 0.01f) continue;
+                float score = fe * p.peakFireTemp;
+                if (score > bestPow) {
+                    bestPow = score;
+                    best = p;
+                }
+            }
+            if (best != null && bestPow > 0.05f) {
+                float age = best.age(nowSec);
+                float cy = (float) best.originY + Math.min(best.initialRadius * 0.65f, (best.currentCenterY(nowSec) - (float) best.originY) * 0.38f);
+                out8[0] = (float) best.originX;
+                out8[1] = cy;
+                out8[2] = (float) best.originZ;
+                out8[3] = Math.max(12.0f, best.explosionPower * 6.5f);
+                // Cool rapidly from bright amber-white -> deep fiery orange-red
+                float hot = Math.min(1.0f, bestPow * 0.30f * (float) Math.exp(-age * 1.45f));
+                out8[4] = 1.0f;
+                out8[5] = 0.34f + 0.56f * hot;
+                out8[6] = 0.06f + 0.58f * hot * hot;
+                out8[7] = Math.min(18.0f, bestPow * 3.8f);
+            }
+        }
     }
 
     /**
@@ -514,6 +624,19 @@ public final class OpenVklAtmosphereEngine {
             }
             synchronized (readyHalfVoxels) {
                 MemorySegment.copy(readyHalfVoxels, 0, mappedStaging, ValueLayout.JAVA_SHORT, 0L, TOTAL_HALF_SHORTS);
+                // Publish exact snapshot world origin & tight active plume AABB atomically with the GPU upload!
+                uploadedOriginX = pendingOriginX;
+                uploadedOriginY = pendingOriginY;
+                uploadedOriginZ = pendingOriginZ;
+                uploadedMinX = pendingMinX;
+                uploadedMinY = pendingMinY;
+                uploadedMinZ = pendingMinZ;
+                uploadedMaxX = pendingMaxX;
+                uploadedMaxY = pendingMaxY;
+                uploadedMaxZ = pendingMaxZ;
+                uploadedPlumeCount = pendingPlumeCount;
+                uploadedMaxPower = pendingMaxPower;
+                uploadedOriginValid = true;
             }
             long cmdAddr = cmd.address();
             var sched = net.chiretallyn.jing_zero.vulkan.VulkanBatchCallScheduler.getInstance();
@@ -966,6 +1089,58 @@ public final class OpenVklAtmosphereEngine {
         }
         synchronized (readyHalfVoxels) {
             System.arraycopy(localHalf, 0, readyHalfVoxels, 0, TOTAL_HALF_SHORTS);
+            pendingOriginX = originX;
+            pendingOriginY = originY;
+            pendingOriginZ = originZ;
+            if (plumeSnap.length > 0 || puffSnap.length > 0) {
+                float pMinX = Float.POSITIVE_INFINITY, pMinY = Float.POSITIVE_INFINITY, pMinZ = Float.POSITIVE_INFINITY;
+                float pMaxX = Float.NEGATIVE_INFINITY, pMaxY = Float.NEGATIVE_INFINITY, pMaxZ = Float.NEGATIVE_INFINITY;
+                float maxPow = 0.0f;
+                for (SmokePlume p : plumeSnap) {
+                    float age = p.age(timeSec);
+                    float cx = (float) p.originX + smokeWindX * age * 0.60f;
+                    float cy = p.currentCenterY(timeSec);
+                    float cz = (float) p.originZ + smokeWindZ * age * 0.60f;
+                    float rad = Math.max(p.currentRadius(timeSec) * 2.35f, p.initialRadius * (0.80f + Math.min(4.5f, age) * 1.15f) + 3.0f);
+                    pMinX = Math.min(pMinX, cx - rad);
+                    pMaxX = Math.max(pMaxX, cx + rad);
+                    pMinY = Math.min(pMinY, Math.min(cy - rad, (float) p.originY - 3.0f));
+                    pMaxY = Math.max(pMaxY, cy + rad);
+                    pMinZ = Math.min(pMinZ, cz - rad);
+                    pMaxZ = Math.max(pMaxZ, cz + rad);
+                    maxPow = Math.max(maxPow, p.explosionPower);
+                }
+                for (DustPuff dp : puffSnap) {
+                    float age = dp.age(timeSec);
+                    float cx = (float) dp.originX + smokeWindX * age * 0.45f;
+                    float cy = (float) dp.originY;
+                    float cz = (float) dp.originZ + smokeWindZ * age * 0.45f;
+                    float rad = 3.8f;
+                    pMinX = Math.min(pMinX, cx - rad);
+                    pMaxX = Math.max(pMaxX, cx + rad);
+                    pMinY = Math.min(pMinY, cy - rad);
+                    pMaxY = Math.max(pMaxY, cy + rad);
+                    pMinZ = Math.min(pMinZ, cz - rad);
+                    pMaxZ = Math.max(pMaxZ, cz + rad);
+                }
+                pendingMinX = pMinX;
+                pendingMinY = pMinY;
+                pendingMinZ = pMinZ;
+                pendingMaxX = pMaxX;
+                pendingMaxY = pMaxY;
+                pendingMaxZ = pMaxZ;
+                pendingPlumeCount = plumeSnap.length + puffSnap.length;
+                pendingMaxPower = maxPow;
+            } else {
+                pendingMinX = originX;
+                pendingMinY = originY;
+                pendingMinZ = originZ;
+                pendingMaxX = originX + WORLD_EXTENT_X;
+                pendingMaxY = originY + WORLD_EXTENT_Y;
+                pendingMaxZ = originZ + WORLD_EXTENT_Z;
+                pendingPlumeCount = 0;
+                pendingMaxPower = 0.0f;
+            }
         }
     }
 
@@ -1057,10 +1232,17 @@ public final class OpenVklAtmosphereEngine {
         public final float peakFireTemp;
         public final float riseSpeedMps;
         public final float curlSeed;
+        public final float explosionPower;
 
         SmokePlume(double x, double y, double z, float initialRadius,
                    float birthTimeSec, float maxLifetimeSec, float peakDensity,
                    float peakFireTemp, float riseSpeedMps, float curlSeed) {
+            this(x, y, z, initialRadius, birthTimeSec, maxLifetimeSec, peakDensity, peakFireTemp, riseSpeedMps, curlSeed, initialRadius);
+        }
+
+        SmokePlume(double x, double y, double z, float initialRadius,
+                   float birthTimeSec, float maxLifetimeSec, float peakDensity,
+                   float peakFireTemp, float riseSpeedMps, float curlSeed, float explosionPower) {
             this.originX = x;
             this.originY = y;
             this.originZ = z;
@@ -1071,6 +1253,7 @@ public final class OpenVklAtmosphereEngine {
             this.peakFireTemp = peakFireTemp;
             this.riseSpeedMps = riseSpeedMps;
             this.curlSeed = curlSeed;
+            this.explosionPower = Math.max(0.5f, explosionPower);
         }
 
         public float age(float nowSec) {
@@ -1101,16 +1284,17 @@ public final class OpenVklAtmosphereEngine {
         }
 
         /**
-         * Long-lived roaring fireball + rising flame tongues (second longest-lived element after smoke: 90% of smoke lifetime).
+         * Realistic short-lived detonation fireball scaled strictly by explosion power (0.55s .. 2.35s),
+         * flashing brightly on ignition then rapidly cooling into orange-red embers peeking through dark soot!
          */
         public float currentFireEnvelope(float nowSec) {
             float a = age(nowSec);
-            float fireLife = maxLifetimeSec * 0.90f;
+            float fireLife = Math.max(0.55f, Math.min(2.35f, 0.45f + explosionPower * 0.22f));
             if (a >= fireLife) return 0.0f;
             float tOut = a / fireLife;
-            float burst = (float) Math.exp(-a * 0.65f) * 1.55f;
-            float roaringCore = (float) Math.pow(1.0f - tOut, 1.35f) * 1.15f;
-            return Math.max(0.0f, burst + roaringCore);
+            float flash = (float) Math.exp(-a * 3.8f) * (0.85f + 0.18f * Math.min(4.0f, explosionPower * 0.35f));
+            float coolTail = (float) Math.pow(1.0f - tOut, 2.2f) * 0.90f;
+            return Math.max(0.0f, flash + coolTail);
         }
     }
 

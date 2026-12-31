@@ -351,8 +351,8 @@ void main() {
                             float gNv = getNightVisionStrength();
                             vec3 gCaveFloor = gAlb * gKd * mix(vec3(0.004, 0.0045, 0.006), vec3(0.42, 0.45, 0.52), gNv) * mix(gAo, 1.0, gNv * 0.25);
 
-                            // Real Placed Torch / Block Light (diffuse + GGX specular) on Hybrid Meshlet G-Buffer!
-                            vec3 gTorchCol = vec3(2.85, 1.58, 0.60);
+                            // Colored Real Placed Torch / Block Light (diffuse + GGX specular) on Hybrid Meshlet G-Buffer!
+                            vec3 gTorchCol = vec3(2.85, 1.52, 0.56);
                             vec3 gTorchDiff = gAlb * gKd * gTorchCol * pow(gBlockLight, 2.0) * gAo;
                             vec3 gTorchSpec = vec3(0.0);
                             if (gBlockLight > 0.02) {
@@ -914,19 +914,19 @@ if (rtSpecReflOn && !doCheckerSpec && bounce == 0u && prd.hitKind == 1u && surfP
                     }
 
                     // 3D Anisotropic Microfacet Arm Probes for nearby emissive blocks:
-                    // NPU-style branchless readiness score gates strictly 1 temporally-rotated arm per frame
-                    // (eliminates 4-ray warp divergence spikes while SVGF accumulates all 4 arms smoothly!)
+// Smoothly clamped & restricted to true mirror/glossy surfaces (rough < 0.22) so rotating
+// 4-frame probes NEVER strobe nearby matte/rough walls around torches/glowstone/lava!
                     float anisoScore = step(0.5, float(anisoMode))
                             * (1.0 - float(foundEmitFace))
-                            * smoothstep(0.06, 0.14, savedBlockLight)
-                    * smoothstep(0.55, 0.65, savedSmooth)
-                    * (1.0 - smoothstep(8.0, 12.0, sPrimaryHitT));
+                    * smoothstep(0.18, 0.30, savedBlockLight)
+                    * smoothstep(0.76, 0.88, savedSmooth)
+                    * (1.0 - smoothstep(6.0, 10.0, sPrimaryHitT));
                     if (anisoScore > 0.5) {
                         vec3 armAxes[4] = vec3[4](surfT, -surfT, surfB, -surfB);
-                        float armTilt = mix(0.30, 0.18, savedRough);
+                        float armTilt = mix(0.24, 0.14, savedRough);
                         int kStart = int((frameIdx + pixelIdx) & 3u);
                         int kEnd = kStart + 1;
-                        float armGain = 2.4;
+                        float armGain = 0.65;
                         for (int k = kStart; k < kEnd; ++k) {
                             vec3 tiltedH = normalize(shadingN + armAxes[k] * armTilt);
                             vec3 probeDir = reflect(-V, tiltedH);
@@ -955,16 +955,17 @@ if (rtSpecReflOn && !doCheckerSpec && bounce == 0u && prd.hitKind == 1u && surfP
                                     float distEmit = max(0.35, length(toEmit));
                                     vec3 L_emit = toEmit / distEmit;
                                     float areaRad = clamp(0.45 / distEmit, 0.02, 0.28);
-                                    float distAtten = 1.0 / (1.0 + 0.055 * distEmit * distEmit);
+                                    float distAtten = 1.0 / (1.0 + 0.08 * distEmit * distEmit);
                                     vec3 anisoEmit = evaluateCrossAnisotropicGlareBRDF(
                                         shadingN, surfT, surfB, V, L_emit,
                                         savedAlbedo, savedRough, savedMetal, areaRad)
-                                    * armWater32 * distAtten * armGain;
+                                    * min(armWater32, vec3(6.0)) * distAtten * armGain;
+                                    anisoEmit = min(anisoEmit, vec3(2.2));
                                     sampleRad += sThroughput * anisoEmit;
                                     foundEmitFace = true;
                                     foundEmitCenter = emitCenter;
                                     restirCandPos = emitCenter;
-                                    restirCandCol = armWater32;
+                                    restirCandCol = min(armWater32, vec3(8.0));
                                     hasRestirCand = true;
                                 }
                             }
@@ -1043,7 +1044,7 @@ if (rtSpecReflOn && !doCheckerSpec && bounce == 0u && prd.hitKind == 1u && surfP
                     * step(0.15, distL) * (1.0 - step(12.0, distL))
                     * step(0.15, Luminance(rWinCol))
                     * step(0.08, rEffW);
-                    if (resScore > 0.5 && doCheckerRestirSh) {
+                    if (resScore > 0.5) {
                         shadowPrd.visibility = float16_t(0.0);
                         shadowPrd.shadowColorTint = f16vec3(1.0);
                         vec3 rShOrigin = prd.worldPos + geomN * 0.015;
@@ -1058,8 +1059,9 @@ if (rtSpecReflOn && !doCheckerSpec && bounce == 0u && prd.hitKind == 1u && surfP
                         float vis = float(shadowPrd.visibility);
                         if (vis > 0.02) {
                             float ndl = max(0.0, dot(shadingN, L_res));
-                            vec3 directDiff = surfAlbedo * oneMinusRefl * rWinCol * (ndl / max(0.40, distL * distL));
-                            sampleRad += sThroughput * directDiff * min(rEffW, 3.0) * vis * vec3(shadowPrd.shadowColorTint) * 0.28;
+                            vec3 directDiff = surfAlbedo * oneMinusRefl * min(rWinCol, vec3(8.0)) * (ndl / max(0.55, distL * distL));
+                            vec3 rContrib = sThroughput * directDiff * min(rEffW, 2.5) * vis * vec3(shadowPrd.shadowColorTint) * 0.24;
+                            sampleRad += min(rContrib, vec3(4.5));
                         } else {
                             rEffW = 0.0;
                             rWeightSum = 0.0;
@@ -1138,7 +1140,7 @@ if (rtSpecReflOn && !doCheckerSpec && bounce == 0u && prd.hitKind == 1u && surfP
                 vec3 savedHitPosGi = prd.worldPos;
                 float savedBlockL = surfBlockLight;
 
-                bool doCheckerAntithetic = (((uint(pixel.x) ^ uint(pixel.y) ^ frameIdx) & 1u) == 0u);
+                bool doCheckerAntithetic = true; // Never alternate 0.5 vs 1.0 bounce scale on checkerboard near light sources!
                 if (antitheticOn && doCheckerAntithetic && bounce == 0u && sPrimaryHitT < 10.0 && prd.hitKind == 1u && savedBlockL > 0.12 && max(diffThroughput.r, max(diffThroughput.g, diffThroughput.b)) > 0.01) {
                     vec3 probeDir = CosineWeightedHemisphere(shadingN, fract(u1 + 0.5), fract(u2 + 0.5));
                     if (dot(probeDir, geomN) > 0.001) {
@@ -1169,7 +1171,7 @@ if (rtSpecReflOn && !doCheckerSpec && bounce == 0u && prd.hitKind == 1u && surfP
                             : ((probeEmitM > 0.05)
                                             ? (floor(prd.worldPos - emitN * 0.02) + vec3(0.5) + emitN * 0.5)
                                             : (prd.worldPos + emitN * 0.04));
-                            vec3 candCol = (probeEmitM > 0.05) ? probeWater32 : min(probeRad * 0.65, vec3(6.0));
+                            vec3 candCol = (probeEmitM > 0.05) ? min(probeWater32, vec3(8.0)) : min(probeRad * 0.65, vec3(6.0));
                             float pProbe = evalRestirTargetPdf(savedHitPosGi, shadingN, candPos, candCol);
                             if (pProbe > 1e-4) {
                                 rWeightSum += pProbe;
@@ -1192,7 +1194,7 @@ if (rtSpecReflOn && !doCheckerSpec && bounce == 0u && prd.hitKind == 1u && surfP
                             }
                         }
                         vec3 pContrib = sThroughput * diffThroughput * probeRad;
-                        float pCap = mix(5.0, 18.0, probeEmitM);
+                        float pCap = mix(4.5, 10.0, probeEmitM);
                         float pLum = Luminance(pContrib);
                         if (pLum > pCap) {
                             pContrib *= (pCap / pLum);
@@ -1309,7 +1311,7 @@ float reactiveMask = primaryHitWasEntity ? max(clamp(reactiveScore, 0.0, 0.92), 
         finalSpec = clamp(finalSpec, vec3(0.0), vec3(64.0));
     }
 
-    imageStore(imgRadiance, pixel, vec4(finalColor, 1.0 + primaryEmissiveMask * 8.0));
+imageStore(imgRadiance, pixel, vec4(finalColor, 1.0 + clamp(primaryEmissiveMask, 0.0, 1.0) * 8.0));
     imageStore(imgNormalDepth, pixel, vec4(primaryNormal, primaryHitT));
     imageStore(imgHwrtDepth, pixel, vec4(hwrtDepthZ, 0.0, 0.0, 0.0));
     imageStore(imgMotionVector, pixel, vec4(motion, 0.0, 0.0));

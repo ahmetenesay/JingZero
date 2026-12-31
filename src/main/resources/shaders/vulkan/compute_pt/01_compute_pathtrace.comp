@@ -59,6 +59,13 @@ struct CameraData {
     vec4 sunShadowParams;
     vec4 heldLightPosRadius;
     vec4 heldLightColorPower;
+    vec4 vklVolumeOrigin;
+    vec4 vklPlumeBoundsMin;
+    vec4 vklPlumeBoundsMax;
+    vec4 vklFireLightPosRad;
+    vec4 vklFireLightColPow;
+    vec4 dynLightPosRad[8];
+    vec4 dynLightColPow[8];
 };
 
 layout(binding = 1, set = 0) uniform CameraUBO {
@@ -91,6 +98,7 @@ layout(binding = 21, set = 0, std430) buffer IrradianceBrickCacheSSBO {
 
 layout(binding = 22, set = 0) uniform sampler3D openVklVolumeSampler;
 layout(binding = 23, set = 0) uniform sampler2DShadow sunShadowMapSampler;
+layout(binding = 24, set = 0) uniform sampler2D skyboxNetherSampler;
 
 layout(push_constant) uniform ComputePtPush {
     int maxBounces;
@@ -204,8 +212,10 @@ vec3 sampleAtmosphericSky(vec3 dir, bool includeClouds) {
     bool isEnd = (camera.shaderFlags2.z & (1u << 10u)) != 0u;
     bool isNether = (camera.shaderFlags2.z & (1u << 11u)) != 0u;
     if (isNether) {
+        vec2 nUv = dirToEquirectUv(dir);
+        vec3 netherTex = textureLod(skyboxNetherSampler, nUv, 0.0).rgb;
         float h = clamp(abs(dir.y), 0.0, 1.0);
-        return mix(vec3(0.26, 0.055, 0.022), vec3(0.06, 0.014, 0.010), h);
+        return max(netherTex * 1.15, mix(vec3(0.26, 0.050, 0.018), vec3(0.06, 0.012, 0.008), h) * 0.45);
     }
     vec2 uv = dirToEquirectUv(dir);
     if (isEnd) {
@@ -558,7 +568,7 @@ void main() {
     vec3 directDiff = (kD * albedo / PI) * celCol * ndl * celVis * skyScale;
     vec3 specTotal = directSpec * celCol * ndl * celVis * skyScale;
 
-    // 2. Player Held Dynamic Point Light (Warm Torch/Lantern Blackbody Radiance)
+    // 2. Player Held Dynamic Point Light + 8 Nearest RGB Colored Block Lights + Active Explosion Fireball Light
     if (camera.heldLightPosRadius.w > 0.25) {
         vec3 toL = camera.heldLightPosRadius.xyz - worldPos;
         float d2 = dot(toL, toL);
@@ -569,6 +579,33 @@ void main() {
             float att = jzSqr(clamp(1.0 - distL / rad, 0.0, 1.0)) / (1.0 + 0.10 * d2);
             float hNdl = max(0.0, dot(N, lDir));
             directDiff += (kD * albedo / PI) * camera.heldLightColorPower.rgb * camera.heldLightColorPower.w * att * hNdl;
+        }
+    }
+    for (int li = 0; li < 8; li++) {
+        float lRad = camera.dynLightPosRad[li].w;
+        if (lRad <= 0.1) continue;
+        vec3 toL = camera.dynLightPosRad[li].xyz - worldPos;
+        float d2 = dot(toL, toL);
+        if (d2 < lRad * lRad && d2 > 1e-4) {
+            float distL = sqrt(d2);
+            vec3 lDir = toL / distL;
+            float normD = distL / lRad;
+            float win = max(0.0, 1.0 - normD * normD);
+            float att = (win * win) / (0.45 + 0.18 * d2);
+            float cNdl = max(0.0, (dot(N, lDir) + 0.30) / 1.30);
+            directDiff += (kD * albedo / PI) * camera.dynLightColPow[li].rgb * camera.dynLightColPow[li].w * att * cNdl;
+        }
+    }
+    if (camera.vklFireLightPosRad.w > 0.5 && camera.vklFireLightColPow.w > 0.01) {
+        vec3 toF = camera.vklFireLightPosRad.xyz - worldPos;
+        float d2 = dot(toF, toF);
+        float fRad = camera.vklFireLightPosRad.w;
+        if (d2 < fRad * fRad && d2 > 1e-3) {
+            float distF = sqrt(d2);
+            float win = max(0.0, 1.0 - (distF / fRad) * (distF / fRad));
+            float att = (win * win) / (0.85 + 0.06 * d2);
+            float fNdl = max(0.0, (dot(N, toF / distF) + 0.35) / 1.35);
+            directDiff += (kD * albedo / PI) * camera.vklFireLightColPow.rgb * camera.vklFireLightColPow.w * att * fNdl;
         }
     }
 
@@ -636,7 +673,26 @@ void main() {
     }
 
     vec3 emissive = isEmissive ? (albedo * 2.85) : vec3(0.0);
-    vec3 totalRad = directDiff + indirectDiff + specTotal + emissive;
+    // Foliage Subsurface Translucency (SSS) + subtle waxy cuticle reflectivity for Mode 1 Compute PT parity!
+    vec3 foliageSss = vec3(0.0);
+    bool isPtFoliage = !isEmissive && (albedo.g > albedo.r * 1.05) && (albedo.g > albedo.b * 1.12);
+    if (isPtFoliage) {
+        float leafRough = clamp(min(roughness, 0.44), 0.24, 0.48);
+        float backLit = jzPow5(clamp(dot(-V, L) * 0.5 + 0.5, 0.0, 1.0));
+        float wrap = max(0.0, (dot(N, L) + 0.45) / 1.45);
+        vec3 leafTint = mix(albedo, albedo * vec3(1.18, 1.24, 0.72), 0.45);
+        foliageSss = leafTint * celCol * (0.20 * wrap + 0.62 * backLit) * celVis * skyScale * 0.52;
+        float lf = 0.045 + (1.0 - 0.045) * jzPow5(1.0 - ndv);
+        specTotal += sampleAtmosphericSky(reflect(-V, N), false) * lf * (1.0 - leafRough) * skyScale * 0.35;
+    }
+    // Ionized O2/N2 Cyan-Blue-Purple Lightning Sheet Flash
+    float lFlash = max(0.0, camera.cloudParams2.w - floor(camera.cloudParams2.w * 0.25 + 0.05) * 4.0);
+    vec3 lightningFlashAdd = vec3(0.0);
+    if (lFlash > 0.01 && skyLight > 0.25) {
+        vec3 ionCol = mix(vec3(0.46, 0.86, 1.0), vec3(0.74, 0.52, 1.0), 0.38);
+        lightningFlashAdd = albedo * ionCol * (lFlash * skyScale * clamp(N.y * 0.5 + 0.5, 0.2, 1.0) * 1.15);
+    }
+    vec3 totalRad = directDiff + indirectDiff + specTotal + foliageSss + lightningFlashAdd + emissive;
 
     // 5. SEUS-Style Aerial Perspective Fog + Golden Mie Sun Haze + OpenVKL 3D Density
     float maxDist = max(64.0, camera.mipAdaptiveParams.z);
@@ -644,8 +700,12 @@ void main() {
     float heightAtten = exp(-max(0.0, worldPos.y - 62.0) * 0.0045);
     float fogDens = max(0.05, camera.skyZenith.w * 20.0) * (0.55 + 0.45 * heightAtten);
     if ((camera.shaderFlags2.z & (1u << 16u)) != 0u) {
-        vec3 vklUvw = clamp((worldPos - camera.camPos.xyz) / vec3(256.0, 128.0, 256.0) + 0.5, vec3(0.0), vec3(1.0));
-        fogDens *= (0.8 + 0.6 * textureLod(openVklVolumeSampler, vklUvw, 0.0).r);
+        vec3 vklUvw = (camera.vklVolumeOrigin.w > 0.5)
+        ? (worldPos - camera.vklVolumeOrigin.xyz) / vec3(320.0, 160.0, 320.0)
+        : (worldPos - camera.camPos.xyz) / vec3(320.0, 160.0, 320.0) + 0.5;
+        if (all(greaterThanEqual(vklUvw, vec3(0.0))) && all(lessThanEqual(vklUvw, vec3(1.0)))) {
+            fogDens *= (0.85 + 0.85 * textureLod(openVklVolumeSampler, vklUvw, 0.0).r);
+        }
     }
     float fogT = clamp(distNorm * distNorm * fogDens, 0.0, 0.90);
     vec3 fogCol = sampleAtmosphericSky(jzSanitizeDir(worldPos - camera.camPos.xyz), false);

@@ -1105,7 +1105,9 @@ public final class GpuEntityModelCompiler {
         //    duplicate unshaded 16x Blaze3D vertices on top (eliminates 16x overwrite & Z-fighting horizontal stripes!).
         //    Keep CPU emission strictly for 2D GUI entity dolls or non-RT fallback!
         if (gpuDirectExclusiveMode || consumer == null
-                || (submittedToTlas && net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isRtReady())) {
+                || (submittedToTlas
+                && net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isWorldCompositePipelineActive()
+                && !net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isComputePtActiveMode())) {
             return true;
         }
 

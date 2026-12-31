@@ -234,7 +234,7 @@ void main() {
     float weatherCoatRoughness = 0.055;
     vec3 weatherCoatNormal = shadingN;
     float weatherSkyOpen = 0.0;
-    if (prd.bounceIndex == 0u && gl_HitTEXT < 44.0 && !isEndDimension() && !isNetherDimension() && !mat.isWater) {
+    if (prd.bounceIndex == 0u && gl_HitTEXT < 120.0 && !isEndDimension() && !isNetherDimension() && !mat.isWater) {
         float rain = getFluidRainStrength();
         float flash = getCloudLightningFlash();
         if (rain > 0.02 || flash > 0.01) {
@@ -245,8 +245,8 @@ void main() {
             if (weatherPackedLight != 0u) {
                 weatherSkyNorm = min(weatherSkyNorm, float((weatherPackedLight >> 8u) & 0xFFu) / 240.0);
             }
-            weatherSkyOpen = smoothstep(0.48, 0.90, weatherSkyNorm);
-            if (rain > 0.02 && weatherSkyOpen > 0.01) {
+            weatherSkyOpen = smoothstep(0.40, 0.88, weatherSkyNorm);
+            if (rain > 0.02 && gl_HitTEXT < 44.0 && weatherSkyOpen > 0.01) {
                 vec3 localHitPos = isEntityPart ? (gl_ObjectRayOriginEXT + gl_ObjectRayDirectionEXT * gl_HitTEXT) : worldPos;
                 evaluateWeatherWaterFilm(
                         worldPos, localHitPos, geomNormal, isEntityPart, isGlass,
@@ -255,8 +255,10 @@ void main() {
                         weatherCoatStrength, weatherCoatRoughness, weatherCoatNormal);
             }
             if (flash > 0.01 && weatherSkyOpen > 0.02) {
-                float skyFacing = clamp(shadingN.y * 0.5 + 0.5, 0.15, 1.0);
-                weatherLightningAdd = mat.albedo * vec3(0.95, 1.25, 2.05) * (flash * weatherSkyOpen * skyFacing * 0.65);
+                // Physical O2/N2 atmospheric ionization spectrum: pale cyan-blue-purple flash!
+                float skyFacing = clamp(shadingN.y * 0.5 + 0.5, 0.22, 1.0);
+                vec3 ionizedCol = mix(vec3(0.48, 0.86, 1.0), vec3(0.76, 0.54, 1.0), 0.36);
+                weatherLightningAdd = mat.albedo * ionizedCol * (flash * weatherSkyOpen * skyFacing * 1.45);
             }
         }
     }
@@ -531,7 +533,9 @@ void main() {
         float tF_scale = (1.0 / (tAlpha2 + 1.0)) * clamp((1.0 - tRough) * 0.85 + mat.metalness, 0.04, 1.0);
         torchSpec = tF0 * (tD * 0.070 * tF_scale) * torchCol * pow(blockLightNorm, 1.8) * mix(0.55, 1.0, mat.ao) * surfaceDiffuseScale;
     }
-    vec3 torchLight = torchDiffuse + torchSpec + evaluateHeldItemLight(worldPos, shadingN, V, mat.albedo, mat.roughness, mat.metalness, mat.ao) * surfaceDiffuseScale;
+    vec3 torchLight = torchDiffuse + torchSpec
+            + evaluateHeldItemLight(worldPos, shadingN, V, mat.albedo, mat.roughness, mat.metalness, mat.ao) * surfaceDiffuseScale
+            + evaluateDynamicColoredLights(worldPos, shadingN, V, mat.albedo, mat.roughness, mat.metalness, mat.ao) * surfaceDiffuseScale;
 
     vec3  emissive         = vec3(0.0);
     float emissiveMask     = 0.0;
@@ -599,10 +603,10 @@ void main() {
 
     vec3 vklFireBounce = vec3(0.0);
     if (isOpenVklVolumeActive()) {
-        vec4 vklProbe = sampleOpenVklVolumeRGBA(worldPos + geomNormal * 1.35);
+        vec4 vklProbe = sampleOpenVklVolumeRGBA(worldPos + geomNormal * 1.15);
         if (vklProbe.g > 0.01) {
-            float fireGain = min(3.8, vklProbe.g * 1.45);
-            vklFireBounce = mat.albedo * (1.0 - mat.metalness * 0.65) * vec3(1.85, 0.62, 0.14) * fireGain * mix(0.85, 1.0, mat.ao);
+            float fireGain = min(4.2, vklProbe.g * 1.55);
+            vklFireBounce = mat.albedo * (1.0 - mat.metalness * 0.65) * vec3(2.10, 0.72, 0.14) * fireGain * mix(0.85, 1.0, mat.ao);
         }
     }
 
@@ -637,8 +641,30 @@ void main() {
         }
     }
 
+    // Subtle waxy cuticle sheen on plants/leaves/flowers so vegetation catches crisp organic specular highlights!
+    bool isFoliageMat = !mat.isWater && !isGlass
+            && ((pbrFlags & (PBR_FLAG_FOLIAGE_TINT | PBR_FLAG_AAA_FOLIAGE_SSS)) != 0u);
+    if (isFoliageMat) {
+        mat.roughness = clamp(min(mat.roughness, 0.44), 0.24, 0.48);
+    }
+
     vec3 witherSpotLight = evaluateWitherSpotlights(worldPos, shadingN, V, mat.albedo, mat.roughness, mat.metalness, mat.ao, prd.bounceIndex == 0u);
-    vec3 finalRadiance = ((sunLight + moonLight + iblLight + caveFloor + torchLight + witherSpotLight + vklFireBounce + weatherLightningAdd + weatherCoatAdd) * darkDamp + emissive) * vec3(prd.transmittanceTint);
+    // Physical backlit & wrap Subsurface Scattering (SSS) for leaves, grass, flowers & vines in HWRT!
+    vec3 foliageSssAdd = vec3(0.0);
+    if (isFoliageMat && hasCelestial && sunElevationFade > 0.01) {
+        float backLit = jzPow5(clamp(dot(-V, L) * 0.5 + 0.5, 0.0, 1.0));
+        float wrap = max(0.0, (dot(shadingN, L) + 0.42) / 1.42);
+        vec3 sssTint = mix(mat.albedo, mat.albedo * vec3(1.18, 1.24, 0.72), 0.48);
+        vec3 sssSun = mix(vec3(3.15, 2.95, 2.55), vec3(3.40, 1.05, 0.30), clamp(sunTwilight * 1.15, 0.0, 1.0))
+                    * camera.sunDirection.w * sunElevationFade;
+        float sssVis = max(savedSunVis, skyLightNorm * 0.22);
+        foliageSssAdd = sssTint * sssSun * (0.14 * wrap + 0.48 * backLit) * sssVis * 0.42;
+        float ndvLeaf = max(0.04, dot(shadingN, V));
+        float leafF = 0.045 + (1.0 - 0.045) * jzPow5(1.0 - ndvLeaf);
+        vec3 leafRefl = mix(camera.skyHorizon.rgb, camera.skyZenith.rgb, clamp(reflect(-V, shadingN).y * 0.5 + 0.5, 0.0, 1.0));
+        foliageSssAdd += leafRefl * (leafF * (1.0 - mat.roughness) * skyLightNorm * skyLightNorm * 0.28);
+    }
+    vec3 finalRadiance = ((sunLight + moonLight + iblLight + caveFloor + torchLight + witherSpotLight + vklFireBounce + foliageSssAdd + weatherLightningAdd + weatherCoatAdd) * darkDamp + emissive) * vec3(prd.transmittanceTint);
 
     if (prd.bounceIndex == 0u && (camera.targetedBlockPos.w & 1) != 0) {
         ivec3 hitVoxel = ivec3(floor(worldPos - geomNormal * 0.001));

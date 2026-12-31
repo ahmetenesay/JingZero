@@ -1212,6 +1212,18 @@ public final class VulkanDlssUpscaler {
             // Always clear stale token after invoke fails? No, keep for retry; reset on resize.
             int evalRes = DLSS.slEvaluateFeature(featureId, token, inputs, 1, cmd);
             if (evalRes != SL_RESULT_OK) {
+                if (evalRes == 39) {
+                    // eWarnOutOfVRAM (39) is a non-fatal VRAM pressure warning; keep DLSS running
+                    // instead of tearing down/re-toggling every frame and causing flicker/thrashing.
+                    if (!evalErrorLogged) {
+                        evalErrorLogged = true;
+                        LOGGER.warn("[VulkanDlssUpscaler] Streamline VRAM pressure warning (eWarnOutOfVRAM=39): feature={} render={}x{} out={}x{} mode={}",
+                                featureId, renderW, renderH, outW, outH, activeMode);
+                    }
+                    consecutiveEvalFailures = 0;
+                    evaluateFailed = false;
+                    return true;
+                }
                 if ((evalRes == 26 || evalRes == 20) && !evalErrorLogged) {
                     LOGGER.warn("[VulkanDlssUpscaler] Streamline eval diagnostic: feature={} frameIdx={} reused={} token=0x{} vpVal={} constRes={} tagRes={} render={}x{} out={}x{} mode={}",
                             featureId, frameIndex, reusedToken, Long.toHexString(token.address()),

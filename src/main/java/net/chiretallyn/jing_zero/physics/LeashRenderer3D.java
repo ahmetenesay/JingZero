@@ -300,7 +300,8 @@ public final class LeashRenderer3D {
 
             // 1. Hardware Ray Tracing path: submit arc-length-banded 64-sided cylindrical instances in world space.
             // Never fall through to the heavy CPU rasterizer when RT is active (eliminates 900K+ wasted CPU vertices/frame!).
-        if (ShaderSystem.getInstance().isRtReady()
+            if (ShaderSystem.getInstance().isWorldCompositePipelineActive()
+                    && !ShaderSystem.getInstance().isComputePtActiveMode()
                 && GpuEntityModelCompiler.getInstance().isWorldOrViewmodelActive()
                 && leadBinding != null && leadBinding.has5ChannelArray()) {
             BakedModelPart16[] cylBands = getOrBakeUnitRopeCylinderBands();

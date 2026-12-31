@@ -278,7 +278,7 @@ public abstract class LevelRendererMixin {
             boolean isFoggy,
             Runnable skyFogSetup,
             CallbackInfo ci) {
-        if (net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isRtReady()) {
+        if (net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isWorldCompositePipelineActive()) {
             if (skyFogSetup != null) {
                 skyFogSetup.run();
             }
@@ -302,7 +302,7 @@ public abstract class LevelRendererMixin {
             double camY,
             double camZ,
             CallbackInfo ci) {
-        if (net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isRtReady()) {
+        if (net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isWorldCompositePipelineActive()) {
             ci.cancel();
         }
     }
@@ -324,7 +324,8 @@ public abstract class LevelRendererMixin {
             double camY,
             double camZ,
             CallbackInfo ci) {
-        if (net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isRtReady()) {
+        if (net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isWorldCompositePipelineActive()
+                && !net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().isComputePtActiveMode()) {
             ci.cancel();
         }
     }

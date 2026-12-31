@@ -454,6 +454,15 @@ tasks.named('jar', Jar).configure {
         // Zero-Deflate passthrough so reobfJar -> zstdDist compresses raw data directly with -22 --ultra --long=31
         entryCompression = ZipEntryCompression.STORED
     }
+    // Package Streamline/DLSS Release DLLs into assemble/jar output instead of DEVELOPMENT DLLs
+    def dlssRelDir = file("${projectDir}/natives/dlss_release/windows-x64")
+    if (dlssRelDir.exists()) {
+        exclude 'natives/dlss/windows-x64/*.dll'
+        from(dlssRelDir) {
+            include '*.dll'
+            into 'natives/dlss/windows-x64'
+        }
+    }
     manifest {
         attributes([
                 'Specification-Title'     : mod_id,

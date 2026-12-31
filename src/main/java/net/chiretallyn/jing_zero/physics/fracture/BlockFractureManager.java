@@ -301,6 +301,11 @@ public final class BlockFractureManager {
 
                 activeShards.addLast(body);
                 putBodyHandle(handle.Value, body);
+                if (isExplosion) {
+                    body.isHotShrapnel = true;
+                    body.heatLifeSec = Math.max(0.65f, Math.min(2.4f, 0.55f + blastStrength * 0.18f + rng.nextFloat() * 0.7f));
+                    body.smokeTrailCooldown = 0.04f + rng.nextFloat() * 0.06f;
+                }
             }
         }
         // Emit realistic fine sand, mineral grit & airborne micro-dust specks (1 mm .. 4 cm!) alongside BEPU macro chunks!
@@ -783,6 +788,20 @@ public final class BlockFractureManager {
                 BodyReference ref = simulation.Bodies.GetBodyReference(b.bodyHandle);
                 if (ref.Awake()) {
                     awakeCount++;
+                    // Emit comet-like trailing soot/ember puffs behind fast-moving hot explosion shrapnel!
+                    if (b.isHotShrapnel && b.ageSec < b.heatLifeSec) {
+                        b.smokeTrailCooldown -= dt;
+                        if (b.smokeTrailCooldown <= 0.0f) {
+                            double spd2 = (b.posX - b.prevX) * (b.posX - b.prevX)
+                                    + (b.posY - b.prevY) * (b.posY - b.prevY)
+                                    + (b.posZ - b.prevZ) * (b.posZ - b.prevZ);
+                            if (spd2 > 0.0025) {
+                                float heat01 = Math.max(0.0f, 1.0f - b.ageSec / b.heatLifeSec);
+                                OpenVklAtmosphereEngine.getInstance().spawnShrapnelTrailSmoke(b.posX, b.posY, b.posZ, heat01);
+                            }
+                            b.smokeTrailCooldown = 0.085f + (float) net.chiretallyn.jing_zero.hardware.HardwareTrng.nextDouble01() * 0.05f;
+                        }
+                    }
                     if (level != null && staticSyncBudget > 0) {
                         int nbx = (int) Math.floor(b.posX);
                         int nby = (int) Math.floor(b.posY);
@@ -1616,6 +1635,9 @@ public final class BlockFractureManager {
 
         public float ageSec = 0.0f;
         public float maxLifetimeSec;
+        public boolean isHotShrapnel = false;
+        public float heatLifeSec = 0.0f;
+        public float smokeTrailCooldown = 0.0f;
         public volatile long lastSoundStep = -100L;
         public int lastSyncBx = Integer.MIN_VALUE;
         public int lastSyncBy = Integer.MIN_VALUE;

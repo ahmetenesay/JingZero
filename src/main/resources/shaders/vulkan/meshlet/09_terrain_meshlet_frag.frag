@@ -34,6 +34,12 @@ layout (std140, set = 0, binding = 3) uniform Tier3SceneUBO {
     mat4 sunShadowViewProj;
     vec4 sunShadowOriginRadius;
     vec4 sunShadowParams; // x = shadowMapValid (>0.5), y = invMapSize, z = softness, w = halfDepth
+    vec4 heldLightPosRadius;
+    vec4 heldLightColorPower;
+    vec4 vklFireLightPosRad;
+    vec4 vklFireLightColPow;
+    vec4 dynLightPosRad[8];
+    vec4 dynLightColPow[8];
 } scene;
 
 layout (set = 1, binding = 0) uniform sampler2D uBlockAtlas;
@@ -115,7 +121,8 @@ void main() {
             float texMax = max(albedo.r, max(albedo.g, albedo.b));
             float texMin = min(albedo.r, min(albedo.g, albedo.b));
             float texSat = (texMax > 1e-4) ? ((texMax - texMin) / texMax) : 0.0;
-            float tintMask = ((pbrFlags & 16u) != 0u) ? (1.0 - smoothstep(0.14, 0.36, texSat)) : 1.0;
+            bool isWarmDirt = (albedo.r > albedo.g * 1.045) && (albedo.g >= albedo.b * 0.95);
+            float tintMask = ((pbrFlags & 16u) != 0u) ? (isWarmDirt ? 0.0 : (1.0 - smoothstep(0.10, 0.26, texSat))) : 1.0;
             albedo *= mix(vec3(1.0), chroma, tintMask) * mix(0.84, 1.0, sqrt(clamp(maxC, 0.0, 1.0)));
         } else {
             albedo *= mix(0.84, 1.0, sqrt(clamp(maxC, 0.0, 1.0)));
@@ -176,6 +183,29 @@ void main() {
         float wet = wetFactor * (0.35 + 0.65 * puddle);
         albedo *= mix(1.0, 0.78, wet);
         roughness = mix(roughness, 0.10, wet * 0.85);
+    }
+
+    // Animated Navier-Stokes Water Surface Shading (Mode 2 Rasterize)
+    bool isWaterSurface = ((pbrFlags & 2048u) != 0u)
+    && ((inColor.b > inColor.r * 1.06) || (inColor.g > inColor.r * 1.06));
+    if (isWaterSurface) {
+        float tW = scene.camPosTime.w;
+        vec2 wp = inWorldPos.xz;
+        float w1 = sin(wp.x * 1.35 + wp.y * 0.85 + tW * 2.15);
+        float w2 = cos(wp.x * 0.92 - wp.y * 1.55 - tW * 1.80);
+        float w3 = sin((wp.x + wp.y) * 2.75 + tW * 3.10) * 0.45;
+        float w4 = cos((wp.x - wp.y) * 3.40 - tW * 2.65) * 0.35;
+        vec3 rippleN = normalize(vec3(
+            (w1 * 0.10 + w3 * 0.08),
+            1.0,
+            (w2 * 0.10 + w4 * 0.08)));
+        shadingN = (abs(geomN.y) > 0.5) ? normalize(mix(geomN, rippleN, 0.85)) : geomN;
+        float foamCrest = smoothstep(1.35, 2.25, w1 + w2 + w3);
+        vec3 deepWater = jzSrgbToLinear(clamp(inColor.rgb, vec3(0.05), vec3(0.95))) * vec3(0.28, 0.56, 0.85);
+        albedo = mix(deepWater, vec3(0.86, 0.94, 0.98), foamCrest * 0.45);
+        roughness = mix(0.035, 0.38, foamCrest);
+        metalness = 0.0;
+        alpha = mix(0.62, 0.88, foamCrest * 0.5 + 0.15);
     }
 
     vec3 toCam = scene.camPosTime.xyz - inWorldPos;
@@ -262,25 +292,68 @@ void main() {
     vec3 fresnelV = F0 + (max(vec3(1.0 - roughness), F0) - F0) * jzPow5(1.0 - ndv);
     vec3 envSpec = envSky * fresnelV * (1.0 - roughness) * (sL * sL) * (0.45 + 0.55 * metalness);
 
-    // Warm Candle-Flicker Torch / Lantern Blackbody Illumination
+    // Warm Candle-Flicker Torch + Dynamic RGB Colored Block Lights + Held Light + Explosion Fireball!
     float torchFlicker = 0.97 + 0.03 * sin(scene.camPosTime.w * 7.5 + inWorldPos.x * 1.7 + inWorldPos.z * 2.3);
     float bCurve = bL * bL * (0.45 + 0.55 * bL);
     vec3 warmTorch = vec3(2.95, 1.50, 0.50) * bCurve * torchFlicker * ao;
 
+    vec3 dynColorLight = vec3(0.0);
+    if (scene.heldLightPosRadius.w > 0.25) {
+        vec3 toH = scene.heldLightPosRadius.xyz - inWorldPos;
+        float d2H = dot(toH, toH);
+        float rH = scene.heldLightPosRadius.w;
+        if (d2H < rH * rH && d2H > 1e-4) {
+            float distH = sqrt(d2H);
+            float winH = max(0.0, 1.0 - (distH / rH) * (distH / rH));
+            float attH = (winH * winH) / (0.35 + d2H * 0.22);
+            float ndlH = max(0.0, (dot(shadingN, toH / distH) + 0.28) / 1.28);
+            dynColorLight += scene.heldLightColorPower.rgb * (scene.heldLightColorPower.w * attH * ndlH);
+        }
+    }
+    for (int li = 0; li < 8; li++) {
+        float lRad = scene.dynLightPosRad[li].w;
+        if (lRad <= 0.1) continue;
+        vec3 toL = scene.dynLightPosRad[li].xyz - inWorldPos;
+        float d2 = dot(toL, toL);
+        if (d2 < lRad * lRad && d2 > 1e-4) {
+            float distL = sqrt(d2);
+            float win = max(0.0, 1.0 - (distL / lRad) * (distL / lRad));
+            float att = (win * win) / (0.45 + d2 * 0.18);
+            float ndlC = max(0.0, (dot(shadingN, toL / distL) + 0.30) / 1.30);
+            dynColorLight += scene.dynLightColPow[li].rgb * (scene.dynLightColPow[li].w * att * ndlC);
+        }
+    }
+    if (scene.vklFireLightPosRad.w > 0.5 && scene.vklFireLightColPow.w > 0.01) {
+        vec3 toF = scene.vklFireLightPosRad.xyz - inWorldPos;
+        float d2F = dot(toF, toF);
+        float rF = scene.vklFireLightPosRad.w;
+        if (d2F < rF * rF && d2F > 1e-3) {
+            float distF = sqrt(d2F);
+            float winF = max(0.0, 1.0 - (distF / rF) * (distF / rF));
+            float attF = (winF * winF) / (0.85 + d2F * 0.06);
+            float ndlF = max(0.0, (dot(shadingN, toF / distF) + 0.35) / 1.35);
+            dynColorLight += scene.vklFireLightColPow.rgb * (scene.vklFireLightColPow.w * attF * ndlF);
+        }
+    }
+
     vec3 kD = (1.0 - F) * (1.0 - metalness);
     vec3 direct = (kD * albedo / PI + directSpec) * celCol * shadowTerm * (sL * sL);
-    vec3 indirect = albedo * (skyAmb * ambFloor * ao * (sL * sL) + vec3(0.016) + warmTorch) + envSpec;
+    vec3 indirect = albedo * (skyAmb * ambFloor * ao * (sL * sL) + vec3(0.016) + warmTorch + dynColorLight * ao * (1.0 - metalness) * (1.0 / PI)) + envSpec;
     vec3 emissive = ((pbrFlags & 8u) != 0u) ? (albedo * 1.95) : vec3(0.0);
 
     vec3 color = direct + indirect + foliageSss + emissive;
 
-    // Height-Attenuated Atmospheric Aerial Perspective + Warm Mie Sun-Haze Glow
-    float maxDist = max(64.0, scene.mipAdaptiveParams.z);
-    float distNorm = dist / maxDist;
-    float heightFactor = exp(-max(0.0, inWorldPos.y - 62.0) * 0.004);
-    float fogT = clamp((distNorm * distNorm) * max(0.32, scene.skyZenithFog.w * 24.0) * (0.6 + 0.4 * heightFactor), 0.0, 0.92);
-    float sunHaze = isDay ? (jzPow5(max(0.0, dot(-V, rawSun))) * 0.45 * sunInt) : 0.0;
-    vec3 fogColor = skyHor + mix(vec3(1.1, 0.52, 0.22), vec3(0.95, 0.90, 0.78), sunsetT) * sunHaze;
+    // Height-Attenuated Atmospheric Aerial Perspective (starts past 45% of render dist — NEVER washes nearby chunks white!)
+    float maxDist = max(96.0, scene.mipAdaptiveParams.z);
+    float fogStart = maxDist * 0.45;
+    float fogSpan = max(32.0, maxDist * 0.85);
+    float distFactor = clamp((dist - fogStart) / fogSpan, 0.0, 1.0);
+    float heightFactor = exp(-max(0.0, inWorldPos.y - 62.0) * 0.008);
+    float fogDens = isDhRaster ? 0.42 : clamp(scene.skyZenithFog.w * 28.0, 0.18, 0.52);
+    float fogT = clamp(distFactor * distFactor * fogDens * (0.65 + 0.35 * heightFactor), 0.0, isDhRaster ? 0.65 : 0.52);
+    float sunHaze = isDay ? (jzPow5(max(0.0, dot(-V, rawSun))) * 0.18 * sunInt) : 0.0;
+    vec3 linearHor = clamp(jzSrgbToLinear(skyHor), vec3(0.02), vec3(0.65));
+    vec3 fogColor = linearHor + mix(vec3(0.65, 0.30, 0.12), vec3(0.52, 0.56, 0.64), sunsetT) * sunHaze;
     color = mix(color, fogColor, fogT);
 
     // Crisp Crosshair Targeted Block Rim Highlight

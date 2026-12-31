@@ -273,6 +273,13 @@ struct CameraData {
     vec4 sunShadowParams;      // x = valid (>0.5), y = invMapSize (1/2048), z = shadowSoftness, w = halfDepth (160m) [bytes 1056..1071]
     vec4 heldLightPosRadius;   // xyz = player held light world pos, w = radius in blocks (<= 0 inactive) [bytes 1072..1087]
     vec4 heldLightColorPower;  // rgb = linear light color, w = intensity power [bytes 1088..1103]
+    vec4 vklVolumeOrigin;      // xyz = EXACT snapshot min-corner world origin of uploaded 3D texture, w = valid (>0.5) [bytes 1104..1119]
+    vec4 vklPlumeBoundsMin;    // xyz = tight active plume/dust world AABB min, w = activePlumeCount [bytes 1120..1135]
+    vec4 vklPlumeBoundsMax;    // xyz = tight active plume/dust world AABB max, w = maxExplosionPower [bytes 1136..1151]
+    vec4 vklFireLightPosRad;   // xyz = active explosion fireball center, w = radius (<=0 inactive) [bytes 1152..1167]
+    vec4 vklFireLightColPow;   // rgb = blackbody RGB color, w = HDR intensity [bytes 1168..1183]
+    vec4 dynLightPosRad[8];    // xyz = nearest colored light block world pos, w = radius (<=0 inactive) [bytes 1184..1311]
+    vec4 dynLightColPow[8];    // rgb = linear RGB emission tint, w = intensity power [bytes 1312..1439]
 };
 
 layout(binding = 0, set = 0) uniform accelerationStructureEXT topLevelAS;
@@ -416,6 +423,8 @@ layout (binding = 21, set = 0, std430) buffer IrradianceBrickCacheSSBO {
 layout (binding = 22, set = 0) uniform sampler3D openVklVolumeSampler;
 // Hardware Meshlet 2048x2048 D32F Sun Shadow Map with native Hardware PCF (Set 0, Binding 23)
 layout (binding = 23, set = 0) uniform sampler2DShadow sunShadowMapSampler;
+// Seamless 4K Nether Panorama Skybox (Set 0, Binding 24)
+layout (binding = 24, set = 0) uniform sampler2D skyboxNetherSampler;
 
 // Evaluates Hardware-Rasterized 1K..8K Sun/Moon Shadow Map via native TMU Hardware PCF (0 RT rays!).
 // camera.sunShadowParams.x: 0.0 = off, 1.0 = Sun shadow map (day), 2.0 = Moon shadow map (night).
@@ -515,12 +524,18 @@ void depositIrradianceBrickCache(vec3 worldPos, vec3 irr) {
 
 vec4 sampleOpenVklVolumeRGBA(vec3 worldPos) {
     if (!isOpenVklVolumeActive()) return vec4(0.0);
-    vec3 rel = (worldPos - camera.camPos.xyz) / vec3(320.0, 160.0, 320.0) + vec3(0.5);
+    vec3 rel;
+    if (camera.vklVolumeOrigin.w > 0.5) {
+        // Anchor strictly to the uploaded 3D volume snapshot's EXACT world origin -> ZERO camera-drag/world-drift!
+        rel = (worldPos - camera.vklVolumeOrigin.xyz) / vec3(320.0, 160.0, 320.0);
+    } else {
+        rel = (worldPos - camera.camPos.xyz) / vec3(320.0, 160.0, 320.0) + vec3(0.5);
+    }
     if (any(lessThan(rel, vec3(0.0))) || any(greaterThan(rel, vec3(1.0)))) {
         return vec4(0.0);
     }
     vec4 s = textureLod(openVklVolumeSampler, rel, 0.0);
-    return vec4(max(0.0, s.r), max(0.0, s.g), clamp(s.b, 0.05, 0.98), clamp(s.a, -1.0, 1.0));
+    return vec4(max(0.0, s.r), max(0.0, s.g), clamp(s.b, 0.04, 0.98), clamp(s.a, -1.0, 1.0));
 }
 
 float sampleOpenVklAtmoDensity(vec3 worldPos) {
@@ -739,6 +754,14 @@ vec3 sampleSeamlessPanorama(sampler2D pano, vec2 uv, float lod) {
 // Skips sampling unused day/night panorama outside twilight transition (cuts skybox texture fetches by 50%)
 vec3 samplePanoramicSky(vec3 dir, vec3 sunDir, float skyLod, out float outTwilight) {
     vec2 skyUV = dirToEquirectangularUV(dir);
+    if (isNetherDimension()) {
+        outTwilight = 0.0;
+        // Seamless 4K volcanic Nether panorama blended with subtle atmospheric depth
+        vec3 netherTex = sampleSeamlessPanorama(skyboxNetherSampler, skyUV, skyLod);
+        float horiz = exp(-abs(dir.y) * 3.2);
+        vec3 atmoFloor = mix(vec3(0.08, 0.012, 0.008), vec3(0.32, 0.048, 0.014), horiz);
+        return max(netherTex * 1.15, atmoFloor * 0.45);
+    }
     if (isEndDimension()) {
         outTwilight = 0.0;
         return sampleSeamlessPanorama(skyboxEndSampler, skyUV, skyLod) * 0.90;
@@ -1273,6 +1296,62 @@ vec3 evaluateHeldItemLight(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float rou
         spec = F0 * min(D * 0.085, 2.2) * rawNdotL;
     }
     return (diff + spec) * lightCol * atten * mix(0.60, 1.0, ao);
+}
+
+// Dynamic RGB Colored Block Lights (Soul Cyan, Redstone Crimson, Sea Lantern Aqua, Amethyst/Portal Violet,
+// Torch/Lantern/Lava Warm Amber, Froglight, End Rod, Beacon) + Live Explosion Fireball Illumination!
+vec3 evaluateDynamicColoredLights(vec3 worldPos, vec3 N, vec3 V, vec3 albedo, float roughness, float metalness, float ao) {
+    vec3 accum = vec3(0.0);
+    float kD = 0.96 * (1.0 - clamp(metalness, 0.0, 1.0));
+    vec3 F0 = mix(vec3(0.04), albedo, metalness);
+    float rEff = clamp(roughness, 0.06, 0.95);
+    float a2 = max(1e-4, rEff * rEff * rEff * rEff);
+    float aoMix = mix(0.55, 1.0, ao);
+
+    for (int i = 0; i < 8; ++i) {
+        float rad = camera.dynLightPosRad[i].w;
+        if (rad <= 0.1) continue;
+        vec3 toL = camera.dynLightPosRad[i].xyz - worldPos;
+        float distSq = dot(toL, toL);
+        if (distSq >= rad * rad || distSq < 1e-4) continue;
+        float dist = sqrt(distSq);
+        vec3 Lc = toL / dist;
+        float rawNdl = dot(N, Lc);
+        float ndl = max(0.0, (rawNdl + 0.30) / 1.30);
+        if (ndl <= 0.002) continue;
+        float normD = dist / rad;
+        float win = max(0.0, 1.0 - normD * normD);
+        float atten = (win * win) / (0.45 + distSq * 0.18);
+        vec3 lCol = camera.dynLightColPow[i].rgb * camera.dynLightColPow[i].w;
+        vec3 diff = albedo * kD * (1.0 / PI) * ndl;
+        vec3 spec = vec3(0.0);
+        if (rawNdl > 0.0) {
+            vec3 H = normalize(V + Lc);
+            float ndh = max(0.0, dot(N, H));
+            float den = ndh * ndh * (a2 - 1.0) + 1.0;
+            float D = a2 / (PI * den * den + 1e-5);
+            spec = F0 * min(D * 0.075, 1.8) * rawNdl;
+        }
+        accum += (diff + spec) * lCol * atten * aoMix;
+    }
+
+    // Active explosion fireball HDR dynamic terrain light (lights ground, walls & smoke crevices!)
+    float fRad = camera.vklFireLightPosRad.w;
+    if (fRad > 0.5 && camera.vklFireLightColPow.w > 0.01) {
+        vec3 toF = camera.vklFireLightPosRad.xyz - worldPos;
+        float distSq = dot(toF, toF);
+        if (distSq < fRad * fRad && distSq > 1e-3) {
+            float dist = sqrt(distSq);
+            vec3 Lf = toF / dist;
+            float ndl = max(0.0, (dot(N, Lf) + 0.35) / 1.35);
+            float normD = dist / fRad;
+            float win = max(0.0, 1.0 - normD * normD);
+            float atten = (win * win) / (0.85 + distSq * 0.06);
+            accum += albedo * kD * (1.0 / PI) * camera.vklFireLightColPow.rgb
+            * (camera.vklFireLightColPow.w * atten * ndl * aoMix);
+        }
+    }
+    return min(accum, vec3(24.0));
 }
 
 // Unified specular RT-vs-IBL partition weight matching Materialize/Unity perceptual smoothness:

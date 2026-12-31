@@ -879,6 +879,14 @@ public final class Skia2DRenderer implements AutoCloseable {
         return drawFormattedTextInternal(text, centerX - w * 0.5f, y, color, dropShadow, font);
     }
 
+    public boolean drawVectorEmbeddedImageRect(String cacheKey, byte[] rawImageBytes, float x, float y, float w, float h, float alpha) {
+        if (w <= 0f || h <= 0f || alpha <= 0.005f || rawImageBytes == null) return false;
+        SkiaCanvas canvas = prepareScaledCanvas();
+        if (canvas == null) return false;
+        float s = getActiveGuiScale();
+        return SkiaImagePipeline.getInstance().drawEmbeddedImageCover(canvas, cacheKey, rawImageBytes, x * s, y * s, w * s, h * s, alpha);
+    }
+
     public String truncateToWidth(String text, float maxWidth) {
         return truncateToWidth(text, maxWidth, false);
     }

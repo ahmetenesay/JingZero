@@ -72,7 +72,7 @@ public final class VulkanGraphicsPipeline {
     private static final int DH_RESERVED_VERTICES = 4_194_304;
     private static final int DH_RESERVED_PRIMITIVES = 4_194_304;
     private static final long MESHLET_DESC_STRIDE = 64L;
-    private static final long MESHLET_SCENE_UBO_BYTES = 288L; // 192B base + mat4 sunShadowViewProj (64B) + originRadius (16B) + params (16B)
+    private static final long MESHLET_SCENE_UBO_BYTES = 608L; // 288B base+shadow + 32B heldLight + 32B vklFireLight + 256B dynLights[8]
     private static final int MESHLET_STAGE_BITS = 0x40 /* TASK_BIT_EXT */ | 0x80 /* MESH_BIT_EXT */;
     // Mesh Shader Terrain Pipeline (08_terrain_meshlet_task/mesh + 09_terrain_meshlet_frag & 09_terrain_meshlet_gbuf)
     // Per-frame descriptor & SceneUBO buffers are ring-buffered (MAX_FRAMES_IN_FLIGHT + 1 = 4 slots) so CPU
@@ -3345,6 +3345,25 @@ public final class VulkanGraphicsPipeline {
                 .putFloat(1.0f / Math.max(1024, activeSunShadowSize))
                 .putFloat((float) cfg.shadowSoftness)
                 .putFloat(SUN_SHADOW_HALF_DEPTH);
+        // Tail (bytes 288..607): Held Light + VKL Explosion Fire Light + 8 RGB Colored Block Lights (parity with RT & PT!)
+        var ssLight = net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance();
+        float[] held8 = ssLight.getCachedHeldLight8();
+        for (int i = 0; i < 8; i++) {
+            bb.putFloat(held8[i]);
+        }
+        float[] vklFire8 = new float[8];
+        net.chiretallyn.jing_zero.terrain.OpenVklAtmosphereEngine.getInstance().fillActiveFireLightUniforms(vklFire8);
+        for (int i = 0; i < 8; i++) {
+            bb.putFloat(vklFire8[i]);
+        }
+        float[] dynPos32 = ssLight.getCachedDynLightsPosRad32();
+        float[] dynCol32 = ssLight.getCachedDynLightsColPow32();
+        for (int i = 0; i < 32; i++) {
+            bb.putFloat(dynPos32[i]);
+        }
+        for (int i = 0; i < 32; i++) {
+            bb.putFloat(dynCol32[i]);
+        }
 
         long curSubmittedFrame = VulkanContext.getInstance().getSubmittedFrameCounter();
         if (curSubmittedFrame != lastCommittedMeshletFrameId) {

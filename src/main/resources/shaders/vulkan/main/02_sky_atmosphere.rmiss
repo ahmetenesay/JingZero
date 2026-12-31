@@ -120,7 +120,9 @@ void main() {
     }
 
     vec3 finalSky;
-    if (isEndDimension()) {
+    if (isNetherDimension()) {
+        finalSky = panoramicSky * prdTint;
+    } else if (isEndDimension()) {
         finalSky = panoramicSky * prdTint;
     } else {
         vec3 skyWithSun = panoramicSky;

@@ -572,6 +572,75 @@ public final class SkiaImagePipeline implements AutoCloseable {
         }
     }
 
+    public boolean drawEmbeddedImageCover(SkiaCanvas canvas, String cacheKey, byte[] rawBytes, float x, float y, float w, float h, float alpha) {
+        if (canvas == null || cacheKey == null || rawBytes == null || rawBytes.length < 24 || w <= 0f || h <= 0f || alpha <= 0.005f) {
+            return false;
+        }
+        DecodedSkImage srcImg;
+        synchronized (this) {
+            srcImg = sourceImageCache.get(cacheKey);
+            if (srcImg == null || srcImg.imageAddr() == 0L) {
+                srcImg = decodeAnyImageBytesToSkImage(rawBytes);
+                if (srcImg != null && srcImg.imageAddr() != 0L) {
+                    sourceImageCache.put(cacheKey, srcImg);
+                }
+            }
+        }
+        if (srcImg == null || srcImg.imageAddr() == 0L) return false;
+
+        int aByte = Math.max(0, Math.min(255, Math.round(alpha * 255.0f)));
+        if (tintPaint.equals(MemorySegment.NULL)) {
+            tintPaint = paintArena.allocate(128L, 16L);
+            SkiaFastCanvas.paintReset(tintPaint.address());
+            SkiaFastCanvas.paintSetAntiAlias(tintPaint.address(), true);
+        }
+        long tpAddr = tintPaint.address();
+        SkiaFastCanvas.paintSetARGB(tpAddr, aByte, 255, 255, 255);
+        SkiaFastCanvas.paintSetColorFilter(tpAddr, 0L);
+
+        try {
+            canvas.drawImageRectRaw(
+                    srcImg.imageAddr(),
+                    x, y, x + w, y + h,
+                    SkSamplingOptions.menuTexture(),
+                    tintPaint);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private DecodedSkImage decodeAnyImageBytesToSkImage(byte[] rawBytes) {
+        // Fast path for PNG (and stb_image-supported formats)
+        DecodedSkImage pngTry = decodePngBytesToSkImage(rawBytes);
+        if (pngTry != null && pngTry.imageAddr() != 0L) {
+            return pngTry;
+        }
+        // Fallback for embedded Base64 JPEG/BMP images via JDK ImageIO
+        try (var bais = new java.io.ByteArrayInputStream(rawBytes)) {
+            var img = javax.imageio.ImageIO.read(bais);
+            if (img == null) return null;
+            int w = img.getWidth();
+            int h = img.getHeight();
+            if (w <= 0 || h <= 0) return null;
+            int[] argb = img.getRGB(0, 0, w, h, null, 0, w);
+            try (Arena tmp = TbbArena.ofConfined()) {
+                MemorySegment rgba = tmp.allocate((long) w * (long) h * 4L, 16L);
+                for (int i = 0; i < argb.length; i++) {
+                    int p = argb[i];
+                    long off = (long) i * 4L;
+                    rgba.set(ValueLayout.JAVA_BYTE, off, (byte) ((p >>> 16) & 0xFF));
+                    rgba.set(ValueLayout.JAVA_BYTE, off + 1L, (byte) ((p >>> 8) & 0xFF));
+                    rgba.set(ValueLayout.JAVA_BYTE, off + 2L, (byte) (p & 0xFF));
+                    rgba.set(ValueLayout.JAVA_BYTE, off + 3L, (byte) ((p >>> 24) & 0xFF));
+                }
+                return wrapRgbaSegmentAsSkImage(rgba, w, h);
+            }
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private synchronized DecodedSkImage acquireCachedSourceImage(ResourceLocation loc) {
         String key = loc.toString();
         DecodedSkImage cached = sourceImageCache.get(key);
