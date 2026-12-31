@@ -130,8 +130,93 @@ vec3 evaluateThinFoliageTranslucency(vec3 N, vec3 V, vec3 L, vec3 albedo, float 
     if (foliageWeight <= 0.005) return vec3(0.0);
     float backLit = pow(clamp(dot(V, -L + N * 0.42), 0.0, 1.0), 3.2);
     float sideWrap = clamp((dot(-N, L) + 0.45) / 1.45, 0.0, 1.0);
-    vec3 warmLeafTint = albedo * vec3(1.12, 1.18, 0.72);
-    return warmLeafTint * (backLit * 0.62 + sideWrap * 0.22) * (1.0 / PI) * foliageWeight;
+    vec3 warmLeafTint = albedo * vec3(1.08, 1.18, 0.68);
+    return warmLeafTint * (backLit * 0.36 + sideWrap * 0.14) * (1.0 / PI) * foliageWeight;
+}
+
+// True Beer-Lambert chlorophyll absorption transmittance for leaves/grass,
+// smoothly preserving petal hue for non-green flowers & Nether vines.
+vec3 evaluateBeerLambertChlorophyllTint(vec3 albedo, float opticalDepth) {
+    float maxC = max(albedo.r, max(albedo.g, albedo.b));
+    float minC = min(albedo.r, min(albedo.g, albedo.b));
+    float sat = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
+    float greenBias = smoothstep(0.92, 1.14, albedo.g / max(max(albedo.r, albedo.b), 0.02));
+    vec3 chloroAbsorb = exp(-opticalDepth * vec3(1.52, 0.30, 2.28));
+    vec3 leafGreen = max(albedo, vec3(0.03, 0.08, 0.02)) * chloroAbsorb * 2.15;
+    vec3 petalTrans = pow(clamp(albedo, vec3(0.04), vec3(1.0)), vec3(1.0 + opticalDepth * 0.38)) * mix(vec3(1.0), vec3(1.18, 1.12, 1.02), clamp(sat, 0.0, 1.0));
+    return clamp(mix(petalTrans, leafGreen, greenBias), vec3(0.0), vec3(1.65));
+}
+
+float evaluateHenyeyGreensteinFoliage(float cosTheta, float g) {
+    float g2 = g * g;
+    float denom = max(0.08, 1.0 + g2 - 2.0 * g * cosTheta);
+    return clamp((1.0 - g2) / (4.0 * PI * denom * sqrt(denom)), 0.0, 2.6);
+}
+
+bool isBotanicalFoliageSurface(vec3 albedo, float metalness, float roughness, uint pbrFlags, bool isEntityPart) {
+    if (isEntityPart || metalness >= 0.14) {
+        return false;
+    }
+    if ((pbrFlags & (PBR_FLAG_FOLIAGE_TINT | PBR_FLAG_AAA_FOLIAGE_SSS)) != 0u) {
+        return true;
+    }
+    if ((pbrFlags & PBR_FLAG_ALPHA_CUTOUT) == 0u || roughness < 0.20) {
+        return false;
+    }
+    float maxC = max(albedo.r, max(albedo.g, albedo.b));
+    float minC = min(albedo.r, min(albedo.g, albedo.b));
+    float sat = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
+    bool isGreenish = (albedo.g >= albedo.r * 0.94) && (albedo.g >= albedo.b * 1.02) && (maxC > 0.025);
+    bool isVibrantBotanical = (sat >= 0.26) && (maxC > 0.08);
+    return isGreenish || isVibrantBotanical;
+}
+
+vec3 evaluateAaaFoliageLightTrans(vec3 N, vec3 V, vec3 L, vec3 albedo, vec3 lightColor, float opticalDepth) {
+    // Forward scattering through thin leaf blade toward viewer (-V aligned with light dir -L? Actually ray from light is -L, view ray from eye is -V)
+    float hg = evaluateHenyeyGreensteinFoliage(clamp(dot(-V, L), -1.0, 1.0), 0.62);
+    float backWrap = clamp((dot(-N, L) + 0.55) / 1.55, 0.0, 1.0);
+    float frontWrap = clamp((dot(N, L) + 0.35) / 1.35, 0.0, 1.0);
+    float phase = clamp(hg * 0.62 + backWrap * 0.50 + frontWrap * 0.16, 0.0, 2.2);
+    vec3 tint = evaluateBeerLambertChlorophyllTint(albedo, opticalDepth);
+    return tint * lightColor * (phase * (1.0 / PI));
+}
+
+vec3 evaluateAaaFoliageCuticleSpec(vec3 N, vec3 V, vec3 L, float cuticleRough, vec3 lightColor) {
+    float NdotL = max(0.0, dot(N, L));
+    if (NdotL <= 0.001) return vec3(0.0);
+    float NdotV = max(0.02, dot(N, V));
+    vec3 H = normalize(V + L);
+    float NdotH = max(0.0, dot(N, H));
+    float VdotH = max(0.0, dot(V, H));
+    float a = clamp(cuticleRough, 0.16, 0.42);
+    a *= a;
+    float a2 = max(1e-4, a * a);
+    float den = NdotH * NdotH * (a2 - 1.0) + 1.0;
+    float D = a2 / (PI * den * den + 1e-5);
+    float F = 0.048 + 0.952 * jzPow5(clamp(1.0 - VdotH, 0.0, 1.0));
+    float gV = NdotL * sqrt((-NdotV * a2 + NdotV) * NdotV + a2);
+    float gL = NdotV * sqrt((-NdotL * a2 + NdotL) * NdotL + a2);
+    float G = 0.5 / max(gV + gL, 1e-5);
+    // Soft waxy specular peak + dielectric micro-sheen
+    return lightColor * min(D * F * G * NdotL, 3.2);
+}
+
+vec3 evaluateAaaFoliageSkyCanopy(vec3 N, vec3 V, vec3 albedo, vec3 skyZenith, vec3 skyHorizon, float skyLightNorm, float envAmbient, float cuticleRough) {
+    vec3 R = reflect(-V, N);
+    float ndv = max(0.03, dot(N, V));
+    float fresnel = 0.048 + (1.0 - 0.048) * jzPow5(clamp(1.0 - ndv, 0.0, 1.0));
+    // Waxy cuticle specular sky reflection across all viewing angles
+    vec3 reflSky = mix(skyHorizon * 0.85, skyZenith * 1.25, clamp(R.y * 0.55 + 0.45, 0.0, 1.0)) * max(0.22, envAmbient);
+    float skyOpen = max(skyLightNorm * skyLightNorm, 0.05);
+    vec3 cuticleRefl = reflSky * (fresnel * mix(1.0, 0.35, clamp((cuticleRough - 0.18) / 0.24, 0.0, 1.0)) * skyOpen * 0.88);
+    // Looking UP from underneath a canopy (-V.y > 0): luminous emerald Beer-Lambert sky light bleeding through leaves!
+    float upLook = smoothstep(-0.22, 0.72, -V.y);
+    float underLeafFace = smoothstep(-0.55, 0.45, -N.y);
+    float canopySky = max(skyLightNorm, 0.22);
+    vec3 overheadSky = mix(skyHorizon * 0.75, skyZenith * 1.35, clamp(0.45 + upLook * 0.55, 0.0, 1.0)) * max(0.28, envAmbient);
+    vec3 chloroTint = evaluateBeerLambertChlorophyllTint(albedo, 0.78);
+    vec3 underCanopyGlow = chloroTint * overheadSky * (canopySky * (0.16 + 0.62 * upLook + 0.28 * underLeafFace) * 0.68);
+    return cuticleRefl + underCanopyGlow;
 }
 
 vec3 evaluateOmegaPBR(vec3 N, vec3 T, vec3 B, vec3 V, vec3 L, vec3 albedo, float roughness, float metalness, float edgeMask, uint pbrFlags) {

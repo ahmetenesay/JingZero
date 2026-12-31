@@ -673,17 +673,35 @@ void main() {
     }
 
     vec3 emissive = isEmissive ? (albedo * 2.85) : vec3(0.0);
-    // Foliage Subsurface Translucency (SSS) + subtle waxy cuticle reflectivity for Mode 1 Compute PT parity!
+    // AAA Foliage BSDF (Beer-Lambert chlorophyll absorption + HG forward scatter + cuticle specular + under-canopy glow)
     vec3 foliageSss = vec3(0.0);
-    bool isPtFoliage = !isEmissive && (albedo.g > albedo.r * 1.05) && (albedo.g > albedo.b * 1.12);
+    float ptMaxC = max(albedo.r, max(albedo.g, albedo.b));
+    float ptMinC = min(albedo.r, min(albedo.g, albedo.b));
+    float ptSat = (ptMaxC > 1e-4) ? ((ptMaxC - ptMinC) / ptMaxC) : 0.0;
+    bool isPtFoliage = !isEmissive && (metalness < 0.14)
+    && (((albedo.g >= albedo.r * 0.96) && (albedo.g >= albedo.b * 1.04)) || (ptSat >= 0.30 && ptMaxC > 0.08));
     if (isPtFoliage) {
-        float leafRough = clamp(min(roughness, 0.44), 0.24, 0.48);
-        float backLit = jzPow5(clamp(dot(-V, L) * 0.5 + 0.5, 0.0, 1.0));
-        float wrap = max(0.0, (dot(N, L) + 0.45) / 1.45);
-        vec3 leafTint = mix(albedo, albedo * vec3(1.18, 1.24, 0.72), 0.45);
-        foliageSss = leafTint * celCol * (0.20 * wrap + 0.62 * backLit) * celVis * skyScale * 0.52;
-        float lf = 0.045 + (1.0 - 0.045) * jzPow5(1.0 - ndv);
-        specTotal += sampleAtmosphericSky(reflect(-V, N), false) * lf * (1.0 - leafRough) * skyScale * 0.35;
+        float leafRough = clamp(min(roughness, 0.34), 0.18, 0.38);
+        float greenBias = smoothstep(0.92, 1.14, albedo.g / max(max(albedo.r, albedo.b), 0.02));
+        vec3 chloroLeaf = max(albedo, vec3(0.03, 0.08, 0.02)) * exp(-0.80 * vec3(1.52, 0.30, 2.28)) * 2.10;
+        vec3 petalLeaf = pow(clamp(albedo, vec3(0.04), vec3(1.0)), vec3(1.30));
+        vec3 leafTint = clamp(mix(petalLeaf, chloroLeaf, greenBias), vec3(0.0), vec3(1.65));
+        float g2 = 0.62 * 0.62;
+        float hgCos = clamp(dot(-V, L), -1.0, 1.0);
+        float hgDen = max(0.08, 1.0 + g2 - 1.24 * hgCos);
+        float hg = clamp((1.0 - g2) / (4.0 * PI * hgDen * sqrt(hgDen)), 0.0, 2.4);
+        float backWrap = clamp((dot(-N, L) + 0.52) / 1.52, 0.0, 1.0);
+        foliageSss += leafTint * celCol * (hg * 0.55 + backWrap * 0.45) * max(celVis, skyLight * 0.25) * 0.28;
+        // Looking UP from underneath a canopy: luminous green skylight filtering through!
+        float upLook = smoothstep(-0.22, 0.72, -V.y);
+        foliageSss += leafTint * skyBounce * (max(skyLight, 0.22) * (0.14 + 0.58 * upLook) * 0.52);
+        // Waxy cuticle specular reflection
+        float lf = 0.048 + (1.0 - 0.048) * jzPow5(1.0 - ndv);
+        specTotal += sampleAtmosphericSky(reflect(-V, N), false) * lf * mix(1.0, 0.38, (leafRough - 0.18) / 0.24) * max(skyScale, 0.08) * 0.68;
+        // Colored & held light translucency
+        if (blockLight > 0.04) {
+            foliageSss += leafTint * vec3(2.85, 1.52, 0.52) * (bCurve * 0.28);
+        }
     }
     // Ionized O2/N2 Cyan-Blue-Purple Lightning Sheet Flash
     float lFlash = max(0.0, camera.cloudParams2.w - floor(camera.cloudParams2.w * 0.25 + 0.05) * 4.0);

@@ -253,6 +253,14 @@ void main() {
     float horizonSelfShadow = smoothstep(-0.08, 0.22, dot(geomN, L));
     float shadowTerm = horizonSelfShadow * ndl * shadowMapVis;
 
+    isFoliage = isFoliage
+    || (((pbrFlags & 1024u) != 0u) && metalness < 0.14
+    && ((albedo.g >= albedo.r * 0.94 && albedo.g >= albedo.b * 1.02)
+    || ((max(albedo.r, max(albedo.g, albedo.b)) - min(albedo.r, min(albedo.g, albedo.b))) > 0.26 * max(max(albedo.r, max(albedo.g, albedo.b)), 0.01))));
+    if (isFoliage) {
+        roughness = clamp(min(roughness, 0.34), 0.18, 0.38);
+    }
+
     // Cook-Torrance GGX Specular + Sky-Horizon Hemisphere Specular Reflection
     vec3 F0 = mix(vec3(0.04), albedo, metalness);
     vec3 F = F0 + (1.0 - F0) * jzPow5(1.0 - vdh);
@@ -269,13 +277,6 @@ void main() {
     vec3 celCol = isDay
     ? mix(vec3(1.22, 0.56, 0.26), vec3(1.24, 1.18, 1.06), sunsetT) * sunInt * 2.35
     : vec3(0.28, 0.38, 0.62) * 0.58;
-
-    // Backlit Subsurface Foliage Translucency (leaves & grass glow warmly when sun shines behind them!)
-    vec3 foliageSss = vec3(0.0);
-    if (isFoliage && isDay) {
-        float backLit = jzPow5(clamp(dot(-V, L) * 0.5 + 0.5, 0.0, 1.0));
-        foliageSss = albedo * celCol * (0.28 + 0.55 * backLit) * shadowMapVis * (sL * sL) * 0.42;
-    }
 
     // Hemisphere Sky Ambient + Ground Bounce (shadows stay rich atmospheric blue-slate, never dead grey!)
     vec3 skyZen = scene.skyZenithFog.rgb;
@@ -296,6 +297,27 @@ void main() {
     float torchFlicker = 0.97 + 0.03 * sin(scene.camPosTime.w * 7.5 + inWorldPos.x * 1.7 + inWorldPos.z * 2.3);
     float bCurve = bL * bL * (0.45 + 0.55 * bL);
     vec3 warmTorch = vec3(2.95, 1.50, 0.50) * bCurve * torchFlicker * ao;
+
+    // AAA Foliage BSDF: Beer-Lambert chlorophyll absorption + HG forward scatter + under-canopy sky zenith green glow + torch glow
+    vec3 foliageSss = vec3(0.0);
+    if (isFoliage) {
+        float greenBias = smoothstep(0.92, 1.14, albedo.g / max(max(albedo.r, albedo.b), 0.02));
+        vec3 chloroLeaf = max(albedo, vec3(0.03, 0.08, 0.02)) * exp(-0.80 * vec3(1.52, 0.30, 2.28)) * 2.10;
+        vec3 petalLeaf = pow(clamp(albedo, vec3(0.04), vec3(1.0)), vec3(1.30));
+        vec3 leafTint = clamp(mix(petalLeaf, chloroLeaf, greenBias), vec3(0.0), vec3(1.65));
+        float g2 = 0.62 * 0.62;
+        float hgCos = clamp(dot(-V, L), -1.0, 1.0);
+        float hgDen = max(0.08, 1.0 + g2 - 1.24 * hgCos);
+        float hg = clamp((1.0 - g2) / (4.0 * PI * hgDen * sqrt(hgDen)), 0.0, 2.4);
+        float backWrap = clamp((dot(-shadingN, L) + 0.52) / 1.52, 0.0, 1.0);
+        foliageSss += leafTint * celCol * (hg * 0.58 + backWrap * 0.45) * max(shadowMapVis, sL * 0.25) * (isDay ? 0.30 : 0.42);
+        // Looking UP from beneath a canopy: luminous emerald sky light filtering through leaves!
+        float upLook = smoothstep(-0.22, 0.72, -V.y);
+        vec3 overheadSky = mix(skyHor * 0.75, skyZen * 1.35, clamp(0.45 + upLook * 0.55, 0.0, 1.0)) * max(0.24, ambFloor);
+        foliageSss += leafTint * overheadSky * (max(sL, 0.22) * (0.14 + 0.58 * upLook) * 0.52);
+        // Warm backlit glow from placed torches
+        foliageSss += leafTint * warmTorch * 0.24;
+    }
 
     vec3 dynColorLight = vec3(0.0);
     if (scene.heldLightPosRadius.w > 0.25) {

@@ -41,6 +41,24 @@ float luminance(vec3 c) {
     return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
+// Perceptual Reinhard-compressed YCoCg space stops HDR fireflies from inflating temporal variance boxes!
+vec3 linToPercYCoCg(vec3 c) {
+    vec3 comp = max(c, vec3(0.0)) / (1.0 + luminance(max(c, vec3(0.0))));
+    float y = 0.25 * comp.r + 0.50 * comp.g + 0.25 * comp.b;
+    float co = 0.50 * comp.r - 0.50 * comp.b;
+    float cg = -0.25 * comp.r + 0.50 * comp.g - 0.25 * comp.b;
+    return vec3(y, co, cg);
+}
+
+vec3 percYCoCgToLin(vec3 ycc) {
+    float r = ycc.x + ycc.y - ycc.z;
+    float g = ycc.x + ycc.z;
+    float b = ycc.x - ycc.y - ycc.z;
+    vec3 comp = clamp(vec3(r, g, b), vec3(0.0), vec3(0.985));
+    float l = luminance(comp);
+    return comp / max(1.0 - l, 0.015);
+}
+
 bool isValidNormal16(f16vec3 n) {
     return dot(n, n) > float16_t(0.01);
 }
@@ -144,10 +162,11 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
     // Diffuse / Specular Split: subtract separated sharp specular before diffuse GI demodulation
     vec3 centerDiffOnly = max(center - currSpec, vec3(0.0));
     vec3 centerIrr   = centerDiffOnly / demodCenterAlb;
-    vec3 cMin        = centerIrr;
-    vec3 cMax        = centerIrr;
-    vec3 m1          = centerIrr;
-    vec3 m2          = centerIrr * centerIrr;
+    vec3 centerYcc = linToPercYCoCg(centerIrr);
+    vec3 cMin = centerYcc;
+    vec3 cMax = centerYcc;
+    vec3 m1 = centerYcc;
+    vec3 m2 = centerYcc * centerYcc;
     float lumCenter  = luminance(centerIrr);
     float meanLum    = lumCenter;
     float meanLum2   = lumCenter * lumCenter;
@@ -167,7 +186,7 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
             f16vec3 nNorm16 = f16vec3(nND.xyz);
             bool nSky = !isValidNormal16(nNorm16);
             if (nSky != centerIsSky) continue;
-            if (dot(f16vec3(centerNormal), nNorm16) < float16_t(0.78)) continue;
+            if (dot(f16vec3(centerNormal), nNorm16) < float16_t(0.76)) continue;
             if (abs(centerDepth - nND.w) > (0.35 + centerDepth * 0.06)) continue;
 
             f16vec4 nAlbRough16 = f16vec4(imageLoad(inAlbedoRoughness, nCoord));
@@ -175,8 +194,7 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
 
             vec3 sCol = imageLoad(inRadiance, nCoord).rgb;
             if (any(isnan(sCol)) || any(isinf(sCol))) continue;
-            // BUG FIX: subtract neighbor separated specular BEFORE diffuse irradiance demodulation
-            // (matches center pixel line 127 so glossy highlights never corrupt clamp bounds or cause strobe!)
+            // Subtract neighbor separated specular BEFORE diffuse irradiance demodulation
             vec3 nSpec = imageLoad(inCurrentSpecular, nCoord).rgb;
             if (any(isnan(nSpec)) || any(isinf(nSpec))) {
                 nSpec = vec3(0.0);
@@ -186,11 +204,12 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
             float nSpecDom = clamp(1.0 - smoothstep(0.06, 0.36, float(nAlbRough16.a)), 0.0, 0.85);
             vec3 nDemod    = mix(max(nLinAlb, vec3(0.10)), vec3(1.0), nSpecDom);
             vec3 sIrr = sDiffOnly / nDemod;
+            vec3 sYcc = linToPercYCoCg(sIrr);
 
-            cMin = min(cMin, sIrr);
-            cMax = max(cMax, sIrr);
-            m1  += sIrr;
-            m2  += sIrr * sIrr;
+            cMin = min(cMin, sYcc);
+            cMax = max(cMax, sYcc);
+            m1 += sYcc;
+            m2 += sYcc * sYcc;
 
             float l = luminance(sIrr);
             meanLum  += l;
@@ -213,8 +232,6 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
     float lumVar  = max(0.0, meanLum2 - meanLum * meanLum);
 
     // Clean SVGF 2.0 firefly + thermal salt-and-pepper suppressor on demodulated irradiance:
-    // Only true mirror-smooth surfaces (rough < 0.055) bypass suppression; brushed/matte metals
-    // (rough >= 0.055, e.g. Iron Golem, armor, tools) stay denoised to eliminate 1-SPP halftone speckles!
     bool  isMirror = (centerRough < 0.055);
     float glossFireflyScale = isMirror ? 16.0 : mix(1.0, 4.5, max(smoothstep(0.32, 0.10, centerRough), centerMetal * 0.85));
     if (nCount >= 1.0) {
@@ -222,8 +239,8 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
         float nVar  = max(0.0, nLum2Sum / nCount - nMean * nMean);
         float nStd  = sqrt(nVar);
         if (lumCenter > 1e-4) {
-            float statCap = (nMean + 2.2 * nStd + 0.35) * glossFireflyScale;
-            float neighborCap = min(nMaxLum * 1.45 + 0.30, max(1.35, nMean * 2.4 + 0.55)) * glossFireflyScale;
+            float statCap = (nMean + 2.0 * nStd + 0.30) * glossFireflyScale;
+            float neighborCap = min(nMaxLum * 1.40 + 0.25, max(1.25, nMean * 2.2 + 0.50)) * glossFireflyScale;
             float fireflyCap = max(statCap, neighborCap);
             if (lumCenter > fireflyCap) {
                 centerIrr *= (fireflyCap / lumCenter);
@@ -233,13 +250,13 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
         // Isolated thermal/ISO salt-and-pepper pull-in for non-mirror diffuse/semi-rough irradiance
         if (!isMirror && nCount >= 4.0) {
             float diffBand = smoothstep(0.14, 0.42, centerRough);
-            vec3 nIrrMean = (m1 * wSum - centerIrr) / max(1.0, nCount);
+            vec3 nYccMean = (m1 * wSum - centerYcc) / max(1.0, nCount);
             float devRatio = abs(lumCenter - nMean) / max(nMean + 0.04, 0.04);
-            float thermalW = smoothstep(0.42, 1.25, devRatio) * diffBand * 0.55;
-            centerIrr = mix(centerIrr, clamp(centerIrr, cMin, cMax), thermalW);
-            // Softly lift isolated pitch-black cold speckle surrounded by uniformly lit neighbors
+            float thermalW = smoothstep(0.38, 1.15, devRatio) * diffBand * 0.62;
+            vec3 curYcc = linToPercYCoCg(centerIrr);
+            centerIrr = percYCoCgToLin(mix(curYcc, clamp(curYcc, cMin, cMax), thermalW));
             if (lumCenter < nMean * 0.32 && nStd < nMean * 0.45) {
-                centerIrr = mix(centerIrr, nIrrMean, diffBand * 0.42);
+                centerIrr = mix(centerIrr, percYCoCgToLin(nYccMean), diffBand * 0.48);
             }
         }
     }
@@ -248,6 +265,7 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
     // 2. Subpixel Bilinear Temporal Reprojection + Geometric Disocclusion Check
     // -------------------------------------------------------------------------
     vec2 motion    = imageLoad(inMotionVector, pixel).xy;
+    float motionMagPxPre = length(motion * vec2(size));
     vec2 prevCoord = (vec2(pixel) + 0.5) - motion * vec2(size) - 0.5;
     ivec2 basePx   = ivec2(floor(prevCoord));
     vec2 frac      = clamp(prevCoord - vec2(basePx), 0.0, 1.0);
@@ -258,7 +276,9 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
     float countAccum    = 0.0;
     float validW        = 0.0;
     bool  isGlossy      = (centerRough < 0.25);
-    float minHistDot    = isGlossy ? 0.94 : 0.86;
+    bool  nearStatic = (motionMagPxPre < 0.75);
+    // Slightly softer normal gate on stationary foliage/grass stops thin leaves from resetting to noisy 1-SPP!
+    float minHistDot = isGlossy ? (nearStatic ? 0.90 : 0.94) : (nearStatic ? 0.78 : 0.85);
 
     float bilinearW[4] = float[4](
         (1.0 - frac.x) * (1.0 - frac.y),
@@ -311,40 +331,39 @@ void runTemporalPass(ivec2 pixel, ivec2 size) {
         float motionPx = length(motion * vec2(size));
         float motionBlend = smoothstep(0.05, 0.45, motionPx);
 
-        // SVGF 2.0 Variance-Guided History Clamping on demodulated diffuse irradiance
-        // Tighten clamping & shorten history cap when stationary to stop progressive temporal washout!
-        float gamma = isGlossy ? mix(0.92, 1.08, motionBlend) : mix(1.02, 1.32, motionBlend);
-        vec3 clipMin = max(cMin * mix(0.93, 0.88, motionBlend), m1 - gamma * stdDev);
-        vec3 clipMax = min(cMax * mix(1.07, 1.12, motionBlend), m1 + gamma * stdDev);
-        prevSlow      = clamp(prevSlow, clipMin, clipMax);
-        prevFast = clamp(prevFast, clipMin * 0.94, clipMax * 1.06 + vec3(0.015));
+        // Perceptual Reinhard-YCoCg Variance-Guided History Clamping (stops HDR fireflies from pumping noise!)
+        float gamma = isGlossy ? mix(1.05, 1.25, motionBlend) : mix(1.25, 1.55, motionBlend);
+        vec3 clipMin = max(cMin - vec3(0.015), m1 - gamma * stdDev);
+        vec3 clipMax = min(cMax + vec3(0.015), m1 + gamma * stdDev);
+        prevSlow = percYCoCgToLin(clamp(linToPercYCoCg(prevSlow), clipMin, clipMax));
+        prevFast = percYCoCgToLin(clamp(linToPercYCoCg(prevFast), clipMin - vec3(0.02), clipMax + vec3(0.02)));
 
-        float maxHist = isGlossy ? 5.0 : 10.0;
+        float maxHist = isGlossy ? 8.0 : 16.0;
         localCount    = min(prevCount + 1.0, maxHist);
 
         // Fast History (smooth EMA) responds to lighting changes without letting 1-SPP noise strobe!
-        float fastAlpha = clamp(0.22 + reactiveMask * 0.22, 0.22, 0.48);
+        float fastAlpha = clamp(0.20 + reactiveMask * 0.22, 0.20, 0.45);
         fastIrr = mix(prevFast, centerIrr, fastAlpha);
 
         // NPU-style branchless divergence score (accumulates scalar score instead of hard reset branches)
         float fastSlowDiff = abs(luminance(fastIrr) - luminance(prevSlow))
-        / max(max(luminance(fastIrr), luminance(prevSlow)), 0.10);
-        float dynamicLightScore = smoothstep(0.26, 0.68, fastSlowDiff);
-        float effectiveReact = clamp(max(reactiveMask * 0.65, dynamicLightScore * 0.75), 0.0, 0.65);
-        float histKeepFactor = mix(1.0, 0.45, smoothstep(0.30, 0.65, effectiveReact));
+        / max(max(luminance(fastIrr), luminance(prevSlow)), 0.12);
+        float dynamicLightScore = smoothstep(0.28, 0.72, fastSlowDiff);
+        float effectiveReact = clamp(max(reactiveMask * 0.60, dynamicLightScore * 0.70), 0.0, 0.60);
+        float histKeepFactor = mix(1.0, 0.48, smoothstep(0.32, 0.65, effectiveReact));
         localCount = max(2.0, localCount * histKeepFactor);
 
         float minAlpha = isMirror
         ? clamp(0.36 + motionPx * 0.08, 0.36, 0.75)
-        : clamp((isGlossy ? 0.17 : 0.105) + motionPx * 0.032 + effectiveReact * 0.16, 0.105, 0.60);
+        : clamp((isGlossy ? 0.12 : 0.065) + motionPx * 0.028 + effectiveReact * 0.15, 0.065, 0.58);
         float slowAlpha = max(1.0 / localCount, minAlpha);
         slowIrr = mix(prevSlow, centerIrr, slowAlpha);
-        slowIrr = mix(slowIrr, fastIrr, effectiveReact * 0.38);
+        slowIrr = mix(slowIrr, fastIrr, effectiveReact * 0.35);
 
         // Separated Specular Temporal Stabilization: calm temporal filter eliminates sparkling strobe while keeping crisp highlights
         float specLumDiff = abs(luminance(currSpec) - luminance(prevSpec))
         / max(max(luminance(currSpec), luminance(prevSpec)), 0.18);
-        float specAlpha = clamp(0.18 + reactiveMask * 0.22 + specLumDiff * 0.28 + motionPx * 0.06, 0.18, 0.72);
+        float specAlpha = clamp(0.16 + reactiveMask * 0.20 + specLumDiff * 0.26 + motionPx * 0.06, 0.16, 0.70);
         temporalSpec = mix(prevSpec, currSpec, specAlpha);
     }
 
@@ -425,10 +444,10 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
     float varSum = centerVar * centerK * centerK;
     float weightSum = centerK;
 
-    float grainFloor = mix(0.013, 0.034, roughFactor);
-    float varDenom = max(1e-4, push.phiColor * sqrt(max(1e-5, centerVar)) + grainFloor) * mix(0.19, 0.78, roughFactor);
+    float grainFloor = mix(0.022, 0.085, roughFactor);
+    float varDenom = max(1e-4, push.phiColor * sqrt(max(1e-5, centerVar)) + grainFloor) * mix(0.28, 1.35, roughFactor);
     if (centerLum > 1.8) {
-        varDenom = min(varDenom, 0.24);
+        varDenom = min(varDenom, 0.34);
     }
     float depthScale = max(0.05, push.phiDepth * float(push.stepSize) * (0.065 + centerDepth * 0.028));
     float invDepthScale = 1.0 / depthScale;
@@ -486,7 +505,7 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
             f16vec3 nDemod16 = mix(max(nLinAlb16, f16vec3(float16_t(0.10))), f16vec3(float16_t(1.0)), nSpecDom16);
             vec3 nIrr = nColor / vec3(nDemod16);
             float nLum       = luminance(nIrr);
-            float lumDiff    = abs(nLum - centerLum);
+            float lumDiff = abs(nLum - centerLum) / (1.0 + 0.5 * (nLum + centerLum));
             vec3  colDiff    = nIrr - centerIrr;
             float colDist = dot(colDiff, colDiff) * invCenterLumSq;
             float colTerm = lumDiff * invVarDenom + colDist * invColDenom;

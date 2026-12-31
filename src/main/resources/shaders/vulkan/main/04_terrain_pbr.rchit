@@ -92,6 +92,14 @@ void main() {
         shadingN = normalize(mix(geomNormal, shadingN - geomNormal * dot(shadingN, geomNormal), 0.5));
     }
 
+    // Calibrate AAA waxy cuticle roughness BEFORE direct sun/moon/torch/colored lighting & IBL
+    // so EVERY leaf, flower, grass blade, and vine catches real crisp GGX specular highlights!
+    bool isFoliageMat = !mat.isWater && !isGlass
+            && isBotanicalFoliageSurface(mat.albedo, mat.metalness, mat.roughness, pbrFlags, isEntityPart);
+    if (isFoliageMat) {
+        mat.roughness = clamp(min(mat.roughness, 0.34), 0.18, 0.38);
+    }
+
     // -------------------------------------------------------------------------
     // FAST PATH A: Secondary Diffuse GI & Specular Reflection Bounces (prd.bounceIndex > 0)
     // Uses 0 secondary RT shadow rays (samples hardware sun shadow map PCF or analytical horizon)
@@ -539,6 +547,7 @@ void main() {
     // Trace up to 3 nearest dynamic colored lights through 07_shadow_alpha.rahit so light passing
     // through purple/red/cyan stained glass casts REAL vivid colored light onto terrain & grass!
     vec3 coloredDynLight = vec3(0.0);
+    vec3 foliageDynTrans = vec3(0.0);
     float coloredCoverage = 0.0;
     if (prd.bounceIndex == 0u && gl_HitTEXT < 64.0) {
         int raysCast = 0;
@@ -552,7 +561,7 @@ void main() {
             vec3 Lc = toC / distC;
             float rawNdl = dot(shadingN, Lc);
             float ndlC = max(0.0, (rawNdl + 0.32) / 1.32);
-            if (ndlC <= 0.002) continue;
+            if (ndlC <= 0.002 && !isFoliageMat) continue;
 
             float cVis = 1.0;
             vec3 glassTint = vec3(1.0);
@@ -571,6 +580,10 @@ void main() {
             float attC = (winC * winC) / (0.40 + d2C * 0.14);
             vec3 lCol = camera.dynLightColPow[ci].rgb * glassTint * (camera.dynLightColPow[ci].w * (cSat > 0.12 ? 1.85 : 1.0));
             coloredDynLight += mat.albedo * kD_local * (1.0 / PI) * lCol * (attC * ndlC * effVis * mix(0.65, 1.0, mat.ao));
+            if (isFoliageMat) {
+                foliageDynTrans += evaluateAaaFoliageLightTrans(shadingN, V, Lc, mat.albedo, lCol * (attC * effVis), 0.72) * 0.72;
+                foliageDynTrans += evaluateAaaFoliageCuticleSpec(shadingN, V, Lc, mat.roughness, lCol * (attC * effVis)) * 0.65;
+            }
             coloredCoverage = clamp(coloredCoverage + attC * effVis * (cSat > 0.12 ? 1.6 : 0.85), 0.0, 1.0);
         }
         // Active explosion fireball terrain illumination
@@ -699,28 +712,53 @@ void main() {
         }
     }
 
-    // Subtle waxy cuticle sheen on plants/leaves/flowers so vegetation catches crisp organic specular highlights!
-    bool isFoliageMat = !mat.isWater && !isGlass
-            && ((pbrFlags & (PBR_FLAG_FOLIAGE_TINT | PBR_FLAG_AAA_FOLIAGE_SSS)) != 0u);
-    if (isFoliageMat) {
-        mat.roughness = clamp(min(mat.roughness, 0.44), 0.24, 0.48);
-    }
-
     vec3 witherSpotLight = evaluateWitherSpotlights(worldPos, shadingN, V, mat.albedo, mat.roughness, mat.metalness, mat.ao, prd.bounceIndex == 0u);
-    // Physical backlit & wrap Subsurface Scattering (SSS) for leaves, grass, flowers & vines in HWRT!
+    // AAA Thin-Walled Foliage BSDF: Beer-Lambert chlorophyll absorption + Henyey-Greenstein forward scattering
+    // + dual-lobe waxy cuticle GGX specular across ALL lights (sun, moon, sky under-canopy, colored, held, torch)!
     vec3 foliageSssAdd = vec3(0.0);
-    if (isFoliageMat && hasCelestial && sunElevationFade > 0.01) {
-        float backLit = jzPow5(clamp(dot(-V, L) * 0.5 + 0.5, 0.0, 1.0));
-        float wrap = max(0.0, (dot(shadingN, L) + 0.42) / 1.42);
-        vec3 sssTint = mix(mat.albedo, mat.albedo * vec3(1.18, 1.24, 0.72), 0.48);
-        vec3 sssSun = mix(vec3(3.15, 2.95, 2.55), vec3(3.40, 1.05, 0.30), clamp(sunTwilight * 1.15, 0.0, 1.0))
-                    * camera.sunDirection.w * sunElevationFade;
-        float sssVis = max(savedSunVis, skyLightNorm * 0.22);
-        foliageSssAdd = sssTint * sssSun * (0.14 * wrap + 0.48 * backLit) * sssVis * 0.42;
-        float ndvLeaf = max(0.04, dot(shadingN, V));
-        float leafF = 0.045 + (1.0 - 0.045) * jzPow5(1.0 - ndvLeaf);
-        vec3 leafRefl = mix(camera.skyHorizon.rgb, camera.skyZenith.rgb, clamp(reflect(-V, shadingN).y * 0.5 + 0.5, 0.0, 1.0));
-        foliageSssAdd += leafRefl * (leafF * (1.0 - mat.roughness) * skyLightNorm * skyLightNorm * 0.28);
+    if (isFoliageMat) {
+        // 1. Overhead sky zenith green glow (looking UP from beneath canopies!) + waxy cuticle skybox reflection
+        foliageSssAdd += evaluateAaaFoliageSkyCanopy(
+                shadingN, V, mat.albedo, camera.skyZenith.rgb, camera.skyHorizon.rgb,
+                skyLightNorm, envAmbient * max(0.24, nightDim), mat.roughness);
+        // 2. Sunlight backlit chlorophyll translucency + crisp cuticle sheen
+        if (hasCelestial && sunElevationFade > 0.01) {
+            vec3 sssSun = mix(vec3(3.20, 2.98, 2.55), vec3(3.55, 1.08, 0.30), clamp(sunTwilight * 1.15, 0.0, 1.0))
+                        * camera.sunDirection.w * sunElevationFade;
+            float sssVis = max(savedSunVis, skyLightNorm * 0.28);
+            foliageSssAdd += evaluateAaaFoliageLightTrans(shadingN, V, L, mat.albedo, sssSun * sssVis, 0.82) * 0.85;
+            foliageSssAdd += evaluateAaaFoliageCuticleSpec(shadingN, V, L, mat.roughness, sssSun * savedSunVis) * 0.72;
+        }
+        // 3. Moonlight filtering through canopy at night (fixes pitch-black tree silhouettes!)
+        if (hasCelestial && sunElevationFade < 0.20 && moonElevation > 0.01) {
+            vec3 sssMoon = vec3(0.42, 0.56, 0.92) * moonElevation;
+            float mVisEst = max(skyLightNorm * 0.75, 0.14);
+            foliageSssAdd += evaluateAaaFoliageLightTrans(shadingN, V, Lmoon, mat.albedo, sssMoon * mVisEst, 0.70) * 0.78;
+            foliageSssAdd += evaluateAaaFoliageCuticleSpec(shadingN, V, Lmoon, mat.roughness, sssMoon * mVisEst) * 0.58;
+        }
+        // 4. Held torch/lantern backlit translucency & cuticle glint
+        if (camera.heldLightPosRadius.w > 0.25) {
+            vec3 toH = camera.heldLightPosRadius.xyz - worldPos;
+            float d2H = dot(toH, toH);
+            float rH = camera.heldLightPosRadius.w;
+            if (d2H < rH * rH && d2H > 1e-4) {
+                float distH = sqrt(d2H);
+                vec3 Lh = toH / distH;
+                float winH = max(0.0, 1.0 - (distH / rH) * (distH / rH));
+                float attH = (winH * winH) / (0.35 + d2H * 0.20);
+                vec3 hCol = camera.heldLightColorPower.rgb * (camera.heldLightColorPower.w * attH);
+                foliageSssAdd += evaluateAaaFoliageLightTrans(shadingN, V, Lh, mat.albedo, hCol, 0.65) * 0.68;
+                foliageSssAdd += evaluateAaaFoliageCuticleSpec(shadingN, V, Lh, mat.roughness, hCol) * 0.52;
+            }
+        }
+        // 5. Placed torch/block light warm backlit translucency (respects colored light suppression)
+        if (blockLightNorm > 0.04) {
+            vec3 tDir = normalize(vec3(0.0, 0.45, 0.0) - V * 0.65);
+            vec3 tCol = vec3(2.85, 1.58, 0.60) * (pow(blockLightNorm, 1.9) * yellowKeep);
+            foliageSssAdd += evaluateAaaFoliageLightTrans(shadingN, V, tDir, mat.albedo, tCol, 0.75) * 0.46;
+        }
+        // 6. Ray-traced colored dynamic lights (sea lantern + stained glass!)
+        foliageSssAdd += min(foliageDynTrans, vec3(8.0));
     }
     vec3 finalRadiance = ((sunLight + moonLight + iblLight + caveFloor + torchLight + witherSpotLight + vklFireBounce + foliageSssAdd + weatherLightningAdd + weatherCoatAdd) * darkDamp + emissive) * vec3(prd.transmittanceTint);
 

@@ -1484,9 +1484,18 @@ public final class VulkanDrawBridge {
                             continue;
                         }
                         if (texId > 0 && texId == diagBlockAtlasId) {
+                            // Unconditionally block stray block-atlas draws originating from 3D world/viewmodel passes in HWRT.
+                            if ((bFlags & BATCH_FLAG_WORLD_OR_VIEWMODEL) != 0) {
+                                glitchDiagSuppressedCount++;
+                                if (canLogGlitchDiag()) {
+                                    GLITCH_DIAG_LOGGER.warn("[GlitchDiag] WORLD_BLOCK_ATLAS_FLASH_BLOCKED texId={} idxCount={} flags=0x{} sMode={} totalBlocked={}",
+                                            texId, batchIndexCount[b], Integer.toHexString(bFlags & 0xFF), sMode, glitchDiagSuppressedCount);
+                                }
+                                continue;
+                            }
                             float cov = estimateBatchNdcCoverage(b);
-                            // Hotbar/inventory icons cover < 0.015 of screen; anything larger during live HWRT is a stray atlas flash!
-                            float maxAllowedAtlasCov = inGuiScreen ? 0.18f : 0.045f;
+                            // Hotbar/inventory icons cover tiny screen fractions; block anything larger during live HWRT.
+                            float maxAllowedAtlasCov = inGuiScreen ? 0.08f : 0.025f;
                             if (cov > maxAllowedAtlasCov) {
                                 glitchDiagSuppressedCount++;
                                 if (canLogGlitchDiag()) {
