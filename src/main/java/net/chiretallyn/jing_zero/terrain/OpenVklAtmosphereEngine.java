@@ -63,7 +63,10 @@ public final class OpenVklAtmosphereEngine {
     private final short[] readyHalfVoxels = new short[TOTAL_HALF_SHORTS];
     private final short[] scratchHalfVoxels = new short[TOTAL_HALF_SHORTS];
     private final ExecutorService vklExecutor = Executors.newSingleThreadExecutor(r -> {
-        Thread t = new Thread(r, "JingZero-OpenVKL-Volumetrics");
+        Thread t = new Thread(() -> {
+            net.chiretallyn.jing_zero.threading.CpuThreadScheduler.pinCurrentThreadForPhysics();
+            r.run();
+        }, "JingZero-OpenVKL-Volumetrics");
         t.setDaemon(true);
         t.setPriority(Thread.NORM_PRIORITY - 1);
         return t;

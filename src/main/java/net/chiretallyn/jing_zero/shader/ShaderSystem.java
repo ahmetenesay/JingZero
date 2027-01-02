@@ -516,10 +516,20 @@ public final class ShaderSystem {
             boolean dhRasterShadingOnly,
             boolean adaptiveDistanceRasterShading) {
         this.cfgDhEnabled = enabled;
-        this.cfgDhDistanceBlocks = Math.max(256, Math.min(10048, distanceBlocks));
+        this.cfgDhDistanceBlocks = Math.max(256, Math.min(65535, distanceBlocks));
         this.cfgDhVolumetricFlowMode = (volumetricFlowMode == 0) ? 0 : 1;
         this.cfgDhRasterShadingOnly = dhRasterShadingOnly;
         this.cfgAdaptiveDistanceRasterShading = adaptiveDistanceRasterShading;
+    }
+
+    /**
+     * Returns the active ray/clip far distance matching {@code cfgDhDistanceBlocks} (up to 98,304m to cover
+     * the full 65,535m horizon radius + diagonal).
+     */
+    public float getEffectiveRayFarPlane() {
+        return cfgDhEnabled
+                ? Math.max(512.0f, Math.min(98304.0f, cfgDhDistanceBlocks * 1.48f))
+                : 512.0f;
     }
 
     private static void setMat4FromMat3AndPos(float[] m3Col, float tx, float ty, float tz, float[] out16) {
@@ -3489,10 +3499,8 @@ public final class ShaderSystem {
         pc.set(ValueLayout.JAVA_INT, 0, cfgMaxBounces);        // maxBounces
         pc.set(ValueLayout.JAVA_INT, 4, cfgSamplesPerPixel);   // samplesPerPixel
         pc.set(ValueLayout.JAVA_FLOAT, 8, 0.05f);              // rayMinDist
-        float rayMaxDist = cfgDhEnabled
-                ? Math.max(512.0f, Math.min(16384.0f, cfgDhDistanceBlocks * 1.48f))
-                : 512.0f;
-        pc.set(ValueLayout.JAVA_FLOAT, 12, rayMaxDist);        // rayMaxDist (covers full 10048m radius + diagonal up to 16384m!)
+        float rayMaxDist = getEffectiveRayFarPlane();
+        pc.set(ValueLayout.JAVA_FLOAT, 12, rayMaxDist);        // rayMaxDist (covers full 65535m radius + diagonal up to 98304m!)
         pc.set(ValueLayout.JAVA_INT, 16, cfgEnableGI ? 1 : 0); // enableGI
         pc.set(ValueLayout.JAVA_INT, 20, cfgEnableShadows ? 1 : 0); // enableShadows
         pc.set(ValueLayout.JAVA_FLOAT, 24, 0.6f);              // roughnessThreshold

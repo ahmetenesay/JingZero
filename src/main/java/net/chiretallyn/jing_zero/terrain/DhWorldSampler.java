@@ -641,7 +641,7 @@ public final class DhWorldSampler {
      * Returns a cached tile ONLY if it is still fresh against newly captured real chunks and learned modded biomes.
      */
     public DhTile getFreshCachedTile(WorldGenContext ctx, int originX, int originZ, int sizeBlocks, int subN) {
-        int clampedSub = Math.max(1, Math.min(64, subN));
+        int clampedSub = Math.max(1, Math.min(DistantHorizonsEngine.MAX_DH_SUBDIVISION, subN));
         TileKey key = new TileKey(ctx.dimensionKey(), ctx.seed(), originX, originZ, sizeBlocks, clampedSub);
         DhTile cached = macroTileCache.get(key);
         if (cached != null
@@ -939,7 +939,7 @@ public final class DhWorldSampler {
      * (and {@code (subN+1) x (subN+1)} corner heights for seamless AAA Smooth Real Terrain!).
      */
     public DhTile sampleOrGetTile(WorldGenContext ctx, int originX, int originZ, int sizeBlocks, int subN) {
-        int clampedSub = Math.max(1, Math.min(64, subN));
+        int clampedSub = Math.max(1, Math.min(DistantHorizonsEngine.MAX_DH_SUBDIVISION, subN));
         TileKey key = new TileKey(ctx.dimensionKey(), ctx.seed(), originX, originZ, sizeBlocks, clampedSub);
         DhTile cached = macroTileCache.get(key);
         if (cached != null

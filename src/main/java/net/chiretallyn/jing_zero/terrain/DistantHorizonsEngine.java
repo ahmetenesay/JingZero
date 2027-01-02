@@ -71,9 +71,10 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class DistantHorizonsEngine {
 
     public static final int DH_MACRO_CHUNK_BLOCKS = 64;
-    public static final int MAX_DH_DISTANCE_BLOCKS = 10048; // 10,000+ blocks (exact multiple of 64)
+    public static final int MAX_DH_DISTANCE_BLOCKS = 65535; // 65,535 blocks max horizon distance
     public static final int MIN_DH_DISTANCE_BLOCKS = 256;
-    public static final int MAX_DH_REAL_TERRAIN_POLYS_PER_CHUNK = 512;
+    public static final int MAX_DH_REAL_TERRAIN_POLYS_PER_CHUNK = 4096; // 8x previous 512 budget
+    public static final int MAX_DH_SUBDIVISION = 128; // Supports up to 128x128 per 64x64 macro-chunk (32,768 tris = 8x old Level 16)
     public static final int PBR_FLAG_DH_PALETTE_NOISE = 8192;
 
     private static final Logger LOGGER = LogManager.getLogger("JingZero-DistantHorizons");
@@ -90,7 +91,7 @@ public final class DistantHorizonsEngine {
     private static final long LOD_STATIC_KEY_OPAQUE_BASE = 0x4000000000000010L;
     private static final long LOD_STATIC_KEY_WATER_BASE = 0x4000000000000020L;
     private static final int DH_BVH_STRIP_COUNT = 4; // 0=NORTH, 1=SOUTH, 2=WEST, 3=EAST (disjoint non-overlapping AABBs!)
-    private static final int MAX_TOTAL_QUADS = 900_000; // Base budget at 1x resolution; scales up to 2.4M at 8x!
+    private static final int MAX_TOTAL_QUADS = 1_800_000; // 2x base budget at 1x resolution; scales up to 4.0M at 8x (int32 index buffers)
     private static final VectorSpecies<Float> FLOAT_SPECIES = FloatVector.SPECIES_PREFERRED;
     // High-throughput pipelined TBB batches (safe at BELOW_NORMAL priority via TbbParallel global observer ->
     // keeps all cores flat at ~100% throughput & loads 4x more DH tiles/min with ZERO Render-Thread starvation!)
@@ -113,10 +114,12 @@ public final class DistantHorizonsEngine {
     private volatile int lodDevice = 1; // 0=CPU, 1=GPU Compute (real-sample-driven)
     private volatile boolean loggedFirstBuildOnce = false;
 
-    private ExecutorService resolveDhExecutor() {
-        // Run Distant Horizons sampling/meshing on COMPUTE_ARENA so it uses the full logical-core budget
-        // instead of stalling on 2-4 EcoQoS E-cores in BACKGROUND_ARENA!
-        return net.chiretallyn.jing_zero.threading.TbbThreadingBridge.getComputeExecutor();
+    /**
+     * Resolves the linear 1..16 quality polygon budget per 64x64 DH macro-chunk at standard 1x resolution:
+     * Level 1 = 2,048 polys linearly scaling up to Level 16 = 32,768 polys (8x previous 4,096; 128x128 grid).
+     */
+    public static int resolveMaxPolysPerDhMacroChunk(int qualityLevel1To16) {
+        return resolveMaxPolysPerDhMacroChunk(qualityLevel1To16, 1);
     }
 
     private volatile boolean enabled = true;
@@ -200,21 +203,22 @@ public final class DistantHorizonsEngine {
     }
 
     /**
-     * Resolves the linear 1..16 quality polygon budget per 64x64 DH macro-chunk at standard 1x resolution:
-     * Level 1 = 256 polys linearly scaling up to Level 16 = 4,096 polys (up to 32x32 smooth grid near camera).
-     */
-    public static int resolveMaxPolysPerDhMacroChunk(int qualityLevel1To16) {
-        return resolveMaxPolysPerDhMacroChunk(qualityLevel1To16, 1);
-    }
-
-    /**
      * Resolves the linear 1..16 quality polygon budget per 64x64 DH macro-chunk scaled by
-     * {@code resolutionScale1To8} (1 = standard current density, 8 = 8x ultra-high quad density per unit area!).
+     * {@code resolutionScale1To8} (1 = standard density with Level 16 at 32,768 polys, 8 = 8x ultra density).
      */
     public static int resolveMaxPolysPerDhMacroChunk(int qualityLevel1To16, int resolutionScale1To8) {
         int q = Math.max(1, Math.min(16, qualityLevel1To16));
         int scale = Math.max(1, Math.min(8, resolutionScale1To8));
-        return q * 256 * scale;
+        return q * 2048 * scale;
+    }
+
+    public static int resolveRingPolysPerDhMacroChunk(int qualityLevel1To16, int ringIdx, int ringCount, int resolutionScale1To8) {
+        int scale = Math.max(1, Math.min(8, resolutionScale1To8));
+        int maxPolys = resolveMaxPolysPerDhMacroChunk(qualityLevel1To16, scale);
+        int minPolys = 128 * scale; // 8x previous 16 * scale minimum
+        int denom = Math.max(1, ringCount);
+        float frac = Math.max(0.0f, 1.0f - (float) Math.max(0, ringIdx) / (float) denom);
+        return Math.max(minPolys, Math.round(minPolys + (maxPolys - minPolys) * frac));
     }
 
     /**
@@ -224,62 +228,61 @@ public final class DistantHorizonsEngine {
         return resolveRingPolysPerDhMacroChunk(qualityLevel1To16, ringIdx, ringCount, 1);
     }
 
-    public static int resolveRingPolysPerDhMacroChunk(int qualityLevel1To16, int ringIdx, int ringCount, int resolutionScale1To8) {
-        int scale = Math.max(1, Math.min(8, resolutionScale1To8));
-        int maxPolys = resolveMaxPolysPerDhMacroChunk(qualityLevel1To16, scale);
-        int minPolys = 16 * scale;
-        int denom = Math.max(1, ringCount);
-        float frac = Math.max(0.0f, 1.0f - (float) Math.max(0, ringIdx) / (float) denom);
-        return Math.max(minPolys, Math.round(minPolys + (maxPolys - minPolys) * frac));
-    }
-
     /**
-     * Converts a 64x64 DH macro-chunk polygon budget into per-cell quad grid subdivision {@code subN} (1..64).
+     * Converts a 64x64 DH macro-chunk polygon budget into per-cell quad grid subdivision {@code subN} (1..128).
      */
     public static int resolveCellSubdivisionsForRealTerrain(int cellSizeBlocks, int ringPolysPerMacroChunk) {
         double macroChunksInCell = Math.max(0.25,
                 ((double) cellSizeBlocks / DH_MACRO_CHUNK_BLOCKS) * ((double) cellSizeBlocks / DH_MACRO_CHUNK_BLOCKS));
         double targetQuads = (ringPolysPerMacroChunk * 0.5) * macroChunksInCell;
         int n = (int) Math.round(Math.sqrt(Math.max(1.0, targetQuads)));
-        return Math.max(1, Math.min(64, n));
-    }
-
-    public static int resolveSubdivisionsForLeaf(int nodeSizeBlocks, int ringPolysPerMacroChunk, boolean touchesLoadedBorder) {
-        return resolveSubdivisionsForLeaf(nodeSizeBlocks, ringPolysPerMacroChunk, touchesLoadedBorder, 1);
+        return Math.max(1, Math.min(MAX_DH_SUBDIVISION, n));
     }
 
     /**
      * Resolves internal {@code subN x subN} subdivision for a quadtree leaf node of size {@code nodeSizeBlocks}
-     * (64, 128, 256, 512, 1024), scaled by general resolution multiplier {@code resolutionScale1To8} (1..8):
-     * at 1x -> up to 32x32 (2m grid); at 8x -> up to 64x64 (exact 1:1 per-block density on 64x64 macro-chunks!).
+     * (64, 128, 256, 512, 1024+), scaled by general resolution multiplier {@code resolutionScale1To8} (1..8):
+     * Level 16 @ 1x -> 128x128 (32,768 tris = 8x previous Level 16 polygon count).
      */
     public static int resolveSubdivisionsForLeaf(int nodeSizeBlocks, int ringPolysPerMacroChunk, boolean touchesLoadedBorder, int resolutionScale1To8) {
         int scale = Math.max(1, Math.min(8, resolutionScale1To8));
         double linearScale = Math.sqrt(scale);
         int n = (int) Math.round(Math.sqrt(Math.max(2.0, ringPolysPerMacroChunk * 0.5)));
         if (nodeSizeBlocks >= 1024) {
-            n = Math.min(n, Math.min(24, (int) Math.round(8.0 * linearScale)));
+            n = Math.min(n, Math.min(64, (int) Math.round(24.0 * linearScale)));
         } else if (nodeSizeBlocks >= 512) {
-            n = Math.min(n, Math.min(32, (int) Math.round(10.0 * linearScale)));
+            n = Math.min(n, Math.min(80, (int) Math.round(28.0 * linearScale)));
         } else if (nodeSizeBlocks >= 256) {
-            n = Math.min(n, Math.min(40, (int) Math.round(14.0 * linearScale)));
+            n = Math.min(n, Math.min(96, (int) Math.round(40.0 * linearScale)));
         } else if (nodeSizeBlocks >= 128) {
-            n = Math.min(n, Math.min(56, (int) Math.round(20.0 * linearScale)));
+            n = Math.min(n, Math.min(MAX_DH_SUBDIVISION, (int) Math.round(56.0 * linearScale)));
         }
-        int maxSub = (scale >= 4) ? 64 : Math.min(64, (int) Math.round(32.0 * linearScale));
+        int maxSub = (scale >= 2) ? MAX_DH_SUBDIVISION : Math.min(MAX_DH_SUBDIVISION, (int) Math.round(128.0 * linearScale));
         if (touchesLoadedBorder && nodeSizeBlocks == DH_MACRO_CHUNK_BLOCKS) {
-            // Strictly snap border 64x64 leaves to exact divisors of 4 chunks ({8, 16, 32, 64} -> 8m, 4m, 2m, or 1m sub-cells)
+            // Strictly snap border 64x64 leaves to exact powers of two ({8, 16, 32, 64, 128})
             if (n <= 8) return 8;
             if (n <= 18) return 16;
             if (n <= 40) return 32;
-            return 64;
+            if (n <= 80) return 64;
+            return MAX_DH_SUBDIVISION;
         }
         return Math.max(4, Math.min(maxSub, n));
     }
 
+    public static int resolveSubdivisionsForLeaf(int nodeSizeBlocks, int ringPolysPerMacroChunk, boolean touchesLoadedBorder) {
+        return resolveSubdivisionsForLeaf(nodeSizeBlocks, ringPolysPerMacroChunk, touchesLoadedBorder, 1);
+    }
+
     private static int resolveEffectiveMaxQuads(int resolutionScale1To8) {
         int scale = Math.max(1, Math.min(8, resolutionScale1To8));
-        return Math.min(2_400_000, MAX_TOTAL_QUADS + (scale - 1) * 215_000);
+        return Math.min(4_000_000, MAX_TOTAL_QUADS + (scale - 1) * 315_000);
+    }
+
+    private ExecutorService resolveDhExecutor() {
+        // Run Distant Horizons sampling/meshing on the dedicated DISTANT_HORIZONS_ARENA
+        // (TBB priority=low, OS HighQoS + LOWEST (-2) + soft E-core bias on hybrid CPUs)
+        // so DH uses idle CPU gaps ("hermit crab") without starving Render/Audio/Server/Physics!
+        return net.chiretallyn.jing_zero.threading.TbbThreadingBridge.getDistantHorizonsExecutor();
     }
 
     static List<QuadLeaf> buildQuadtreeLeaves(

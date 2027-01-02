@@ -802,15 +802,15 @@ public class JZVideoSettingsScreen extends Screen {
                                     cfg.applyToEngine();
                                 }),
                         sliderOpt(x, w, "dh_distance",
-                                Math.max(0.0, Math.min(1.0, (cfg.dhLodDistanceBlocks - 256.0) / (10048.0 - 256.0))),
+                                Math.max(0.0, Math.min(1.0, (cfg.dhLodDistanceBlocks - 256.0) / (65535.0 - 256.0))),
                                 v -> {
-                                    int steps = (int) Math.round(v * ((10048 - 256) / 64.0));
-                                    int blocks = 256 + steps * 64;
+                                    int steps = (int) Math.round(v * ((65535 - 256) / 64.0));
+                                    int blocks = Math.min(65535, 256 + steps * 64);
                                     return blocks + " " + tr("jz.menu.blocks") + " (" + (blocks / 64) + "x)";
                                 },
                                 v -> {
-                                    int steps = (int) Math.round(v * ((10048 - 256) / 64.0));
-                                    cfg.dhLodDistanceBlocks = 256 + steps * 64;
+                                    int steps = (int) Math.round(v * ((65535 - 256) / 64.0));
+                                    cfg.dhLodDistanceBlocks = Math.min(65535, 256 + steps * 64);
                                     cfg.dhLodRadiusChunks = cfg.dhLodDistanceBlocks / 16;
                                     cfg.applyToEngine();
                                 }),

@@ -158,7 +158,7 @@ public final class TbbThreadDispatcher implements IThreadDispatcher, AutoCloseab
             if (workersToRun == 1) {
                 workerBody.accept(0, this);
             } else {
-                TbbTaskArena.COMPUTE_ARENA.execute(() ->
+                TbbTaskArena.PHYSICS_ARENA.execute(() ->
                         TbbParallel.parallelForBlocked(0L, workersToRun, 1L, (start, end) -> {
                             for (long w = start; w < end; ++w) {
                                 workerBody.accept((int) w, this);
@@ -185,7 +185,7 @@ public final class TbbThreadDispatcher implements IThreadDispatcher, AutoCloseab
             if (workersToRun == 1) {
                 workerBody.accept(0);
             } else {
-                TbbTaskArena.COMPUTE_ARENA.execute(() ->
+                TbbTaskArena.PHYSICS_ARENA.execute(() ->
                         TbbParallel.parallelForBlocked(0L, workersToRun, 1L, (start, end) -> {
                             for (long w = start; w < end; ++w) {
                                 workerBody.accept((int) w);

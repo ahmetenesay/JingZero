@@ -41,6 +41,8 @@ public final class TbbThreadingBridge {
     private static ListeningExecutorService guavaBackgroundExecutor;
     private static ListeningExecutorService guavaIoExecutor;
     private static ListeningExecutorService guavaComputeExecutor;
+    private static ListeningExecutorService guavaPhysicsExecutor;
+    private static ListeningExecutorService guavaDistantHorizonsExecutor;
     private static ListeningExecutorService guavaRenderExecutor;
     private static ListeningExecutorService guavaAudioExecutor;
     private static ListeningExecutorService guavaLowPowerExecutor;
@@ -99,6 +101,8 @@ public final class TbbThreadingBridge {
         guavaBackgroundExecutor = MoreExecutors.listeningDecorator(TbbExecutor.BACKGROUND);
         guavaIoExecutor = MoreExecutors.listeningDecorator(TbbExecutor.IO);
         guavaComputeExecutor = MoreExecutors.listeningDecorator(TbbExecutor.COMPUTE);
+        guavaPhysicsExecutor = MoreExecutors.listeningDecorator(TbbExecutor.PHYSICS);
+        guavaDistantHorizonsExecutor = MoreExecutors.listeningDecorator(TbbExecutor.DISTANT_HORIZONS);
         guavaRenderExecutor = MoreExecutors.listeningDecorator(TbbExecutor.RENDER);
         guavaAudioExecutor = MoreExecutors.listeningDecorator(TbbExecutor.AUDIO);
         guavaLowPowerExecutor = MoreExecutors.listeningDecorator(TbbExecutor.LOW_POWER);
@@ -109,7 +113,7 @@ public final class TbbThreadingBridge {
         LOGGER.info(
                 "[TbbThreadingBridge] Intel oneTBB Threading Engine Online | Arch={} (P={}, E={}, LP-E={}) | " +
                 "L3={}MB (bLLC={}, X3D={}, Tiles={}) | SIMD={} (align={}B, lanes={}, APX={}) | " +
-                        "TbbBind={} (Ver={}, iface={}) | MaxParallelism={} | Arenas: [Render={}, Audio={}, Compute={}, IO={}, BG={}, LowPower={}]",
+                        "TbbBind={} (Ver={}, iface={}) | MaxParallelism={} | Arenas: [Render={}, Audio={}, Physics={}, Compute={}, DH={}, IO={}, BG={}, LowPower={}]",
                 CpuArchitecture.getArchitectureType().name(),
                 CpuArchitecture.getPCoreCount(),
                 CpuArchitecture.getECoreCount(),
@@ -128,7 +132,9 @@ public final class TbbThreadingBridge {
                 maxParallel,
                 TbbTaskArena.RENDER_ARENA.getMaxConcurrency(),
                 TbbTaskArena.AUDIO_ARENA.getMaxConcurrency(),
+                TbbTaskArena.PHYSICS_ARENA.getMaxConcurrency(),
                 TbbTaskArena.COMPUTE_ARENA.getMaxConcurrency(),
+                TbbTaskArena.DISTANT_HORIZONS_ARENA.getMaxConcurrency(),
                 TbbTaskArena.IO_ARENA.getMaxConcurrency(),
                 TbbTaskArena.BACKGROUND_ARENA.getMaxConcurrency(),
                 TbbTaskArena.LOW_POWER_ISLAND_ARENA.getMaxConcurrency()
@@ -201,6 +207,16 @@ public final class TbbThreadingBridge {
         return TbbExecutor.COMPUTE;
     }
 
+    public static ExecutorService getPhysicsExecutor() {
+        if (!initialized) init();
+        return TbbExecutor.PHYSICS;
+    }
+
+    public static ExecutorService getDistantHorizonsExecutor() {
+        if (!initialized) init();
+        return TbbExecutor.DISTANT_HORIZONS;
+    }
+
     public static ExecutorService getRenderExecutor() {
         if (!initialized) init();
         return TbbExecutor.RENDER;
@@ -229,6 +245,16 @@ public final class TbbThreadingBridge {
     public static ListeningExecutorService getGuavaComputeExecutor() {
         if (!initialized) init();
         return guavaComputeExecutor;
+    }
+
+    public static ListeningExecutorService getGuavaPhysicsExecutor() {
+        if (!initialized) init();
+        return guavaPhysicsExecutor;
+    }
+
+    public static ListeningExecutorService getGuavaDistantHorizonsExecutor() {
+        if (!initialized) init();
+        return guavaDistantHorizonsExecutor;
     }
 
     public static ListeningExecutorService getGuavaRenderExecutor() {

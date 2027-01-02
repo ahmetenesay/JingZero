@@ -43,8 +43,11 @@ public final class VulkanVramCleaner {
     private static final Logger LOGGER = LogManager.getLogger("JingZero-VRAM");
 
     private static final Cleaner VRAM_CLEANER = Cleaner.create(runnable -> {
-        Thread thread = new Thread(runnable, "JZ-ShenandoahVramCleaner");
-        thread.setPriority(Thread.MAX_PRIORITY);
+        Thread thread = new Thread(() -> {
+            net.chiretallyn.jing_zero.threading.CpuThreadScheduler.pinCurrentThreadForBackground();
+            runnable.run();
+        }, "JZ-ShenandoahVramCleaner");
+        thread.setPriority(Thread.NORM_PRIORITY - 2);
         thread.setDaemon(true);
         return thread;
     });

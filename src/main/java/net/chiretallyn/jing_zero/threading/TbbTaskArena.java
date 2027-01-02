@@ -125,10 +125,14 @@ public final class TbbTaskArena implements AutoCloseable {
         }
     }
 
-    // Pre-configured hardware-aware system arenas (with OS-level Windows/Linux CPU Set + QoS observers!)
+    // Pre-configured hardware-aware system arenas (with OS-level Windows/Linux/macOS CPU Set + QoS observers!)
+    // TBB task_arena priority (0=normal, 1=low, 2=high) controls intra-TBB task stealing order;
+    // TbbObserver mirrors each arena onto OS-level preemption/QoS tiers ("hermit crab shell swapping").
     public static final TbbTaskArena RENDER_ARENA = createRenderArena();
     public static final TbbTaskArena AUDIO_ARENA = createAudioArena();
+    public static final TbbTaskArena PHYSICS_ARENA = createPhysicsArena();
     public static final TbbTaskArena COMPUTE_ARENA = createComputeArena();
+    public static final TbbTaskArena DISTANT_HORIZONS_ARENA = createDistantHorizonsArena();
     public static final TbbTaskArena IO_ARENA = createIoArena();
     public static final TbbTaskArena BACKGROUND_ARENA = createBackgroundArena();
     public static final TbbTaskArena LOW_POWER_ISLAND_ARENA = createLowPowerIslandArena();
@@ -162,8 +166,8 @@ public final class TbbTaskArena implements AutoCloseable {
                         isWorker -> {
                             // Keep pooled TBB workers strictly out of MMCSS / TIME_CRITICAL:
                             // external Render Thread callers entering RENDER_ARENA get RENDER_GRAPHICS,
-                            // while native TBB workers entering COMPUTE/BACKGROUND/RENDER arenas run at
-                            // HighQoS + WIN_PRIO_LOWEST (-2) across all cores (100% throughput, 0 OS freeze!).
+                            // while native TBB workers apply their arena's exact OS QoS/priority tier
+                            // (with RENDER/COMPUTE workers using HighQoS + LOWEST (-2) to keep OS responsive).
                             if (isWorker) {
                                 if (role == CpuThreadScheduler.ThreadRole.RENDER_GRAPHICS
                                         || role == CpuThreadScheduler.ThreadRole.COMPUTE_PARALLEL) {
@@ -330,6 +334,20 @@ public final class TbbTaskArena implements AutoCloseable {
                 CpuThreadScheduler.ThreadRole.AUDIO_REALTIME);
     }
 
+    /**
+     * Dedicated Physics Arena (BEPUphysics v2 &amp; OpenVKL volumetrics):
+     * TBB priority {@code 0} (Normal), OS {@code PHYSICS_SIMULATION} (HighQoS, BELOW_NORMAL/-1 on Windows,
+     * nice 0 on Linux, USER_INITIATED rel -4 on macOS) — cleanly above heavy batch compute &amp; DH,
+     * cleanly below Render, Audio, and Server Tick.
+     */
+    private static TbbTaskArena createPhysicsArena() {
+        CpuArchitecture.Type type = CpuArchitecture.getArchitectureType();
+        int threadsPerCore = type.hasSmt() ? 2 : 1;
+        int concurrency = Math.max(1, CpuArchitecture.getLogicalCores());
+        return createExWithRole(-1, concurrency, -1, threadsPerCore, 0, 0,
+                CpuThreadScheduler.ThreadRole.PHYSICS_SIMULATION);
+    }
+
     private static TbbTaskArena createComputeArena() {
         CpuArchitecture.Type type = CpuArchitecture.getArchitectureType();
         int threadsPerCore = type.hasSmt() ? 2 : 1;
@@ -340,6 +358,21 @@ public final class TbbTaskArena implements AutoCloseable {
         // Priority 0 = Normal, spans P + E compute-tile cores with HighQoS (never throttled to E-cores only!)
         return createExWithRole(-1, concurrency, -1, threadsPerCore, 0, 0,
                 CpuThreadScheduler.ThreadRole.COMPUTE_PARALLEL);
+    }
+
+    /**
+     * Dedicated Distant Horizons LOD generation &amp; meshing Arena:
+     * TBB priority {@code 1} (Low — yields intra-TBB scheduling to Render/Audio/Physics/Compute),
+     * OS {@code DISTANT_HORIZONS} (HighQoS + LOWEST/-2 + soft E-core bias on hybrid CPUs, nice +8 on Linux,
+     * QOS_CLASS_UTILITY rel -2 on macOS) so DH harvests every idle CPU gap without stalling foreground work.
+     */
+    private static TbbTaskArena createDistantHorizonsArena() {
+        int concurrency = CpuArchitecture.getECoreCount() > 0
+                ? Math.max(2, CpuArchitecture.getECoreCount())
+                : Math.max(2, Math.max(1, CpuArchitecture.getLogicalCores() - 2));
+        int coreType = resolveCoreTypeWithTbbBindFallback(CpuArchitecture.getECoreTypeId());
+        return createExWithRole(-1, concurrency, coreType, 1, 0, 1,
+                CpuThreadScheduler.ThreadRole.DISTANT_HORIZONS);
     }
 
     private static TbbTaskArena createIoArena() {

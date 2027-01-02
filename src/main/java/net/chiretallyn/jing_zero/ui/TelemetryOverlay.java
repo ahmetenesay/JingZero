@@ -353,6 +353,7 @@ public class TelemetryOverlay implements AutoCloseable {
     private void startAsyncFrameBake(int targetW, int targetH) {
         Thread baker = new Thread(() -> {
             try {
+                net.chiretallyn.jing_zero.threading.CpuThreadScheduler.pinCurrentThreadForBackground();
                 if (closed.get()) return;
                 SkiaSurface baked = SkiaImagePipeline.getInstance().bakeScaledSurfaceFast(
                         F3Overlay.FRAME_TEXTURE_ID, targetW, targetH);

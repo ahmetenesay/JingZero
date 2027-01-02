@@ -69,9 +69,12 @@ public final class TerrainRenderEngine {
     // NEVER blocked behind Distant Horizons or background chunk streaming!)
     private final java.util.concurrent.ExecutorService activeEditExecutor =
             java.util.concurrent.Executors.newFixedThreadPool(2, r -> {
-                Thread t = new Thread(r, "JZ-ActiveBlockEdit-Worker");
+                Thread t = new Thread(() -> {
+                    net.chiretallyn.jing_zero.threading.CpuThreadScheduler.pinCurrentThreadForPhysics();
+                    r.run();
+                }, "JZ-ActiveBlockEdit-Worker");
                 t.setDaemon(true);
-                t.setPriority(Math.min(Thread.MAX_PRIORITY, Thread.NORM_PRIORITY + 1));
+                t.setPriority(Thread.NORM_PRIORITY - 1);
                 return t;
             });
     private final AtomicLong macroFrameTick = new AtomicLong(0L);

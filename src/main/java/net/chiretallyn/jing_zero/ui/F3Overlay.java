@@ -62,9 +62,12 @@ public class F3Overlay {
             synchronized (LIFECYCLE_LOCK) {
                 if (f3ContextExecutor == null) {
                     ScheduledExecutorService exec = Executors.newSingleThreadScheduledExecutor(r -> {
-                        Thread t = new Thread(r, "JingZero-F3-AsyncContext");
+                        Thread t = new Thread(() -> {
+                            net.chiretallyn.jing_zero.threading.CpuThreadScheduler.pinCurrentThreadForBackground();
+                            r.run();
+                        }, "JingZero-F3-AsyncContext");
                         t.setDaemon(true);
-                        t.setPriority(Thread.NORM_PRIORITY);
+                        t.setPriority(Thread.NORM_PRIORITY - 2);
                         return t;
                     });
                     exec.scheduleAtFixedRate(F3Overlay::runAsyncF3Tick, 0L, F3_CONTEXT_PERIOD_MS, TimeUnit.MILLISECONDS);

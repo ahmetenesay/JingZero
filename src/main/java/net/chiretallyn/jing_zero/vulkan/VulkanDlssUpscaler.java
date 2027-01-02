@@ -323,7 +323,8 @@ public final class VulkanDlssUpscaler {
             writeVec3(sl_Constants.cameraPos(consts), 0.0f, 0.0f, 0.0f);
         }
         sl_Constants.cameraNear(consts, 0.05f);
-        sl_Constants.cameraFar(consts, 16384.0f);
+        float effFar = Math.max(16384.0f, net.chiretallyn.jing_zero.shader.ShaderSystem.getInstance().getEffectiveRayFarPlane());
+        sl_Constants.cameraFar(consts, effFar);
         sl_Constants.cameraFOV(consts, fovYRad > 0.05f ? fovYRad : (float) Math.toRadians(70.0));
         sl_Constants.cameraAspectRatio(consts, (float) Math.max(1, outW) / (float) Math.max(1, outH));
         sl_Constants.motionVectorsInvalidValue(consts, 3.4e30f);
