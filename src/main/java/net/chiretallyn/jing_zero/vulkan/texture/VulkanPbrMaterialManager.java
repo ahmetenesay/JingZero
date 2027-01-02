@@ -115,6 +115,7 @@ public final class VulkanPbrMaterialManager {
     public static final int PBR_FLAG_ALPHA_CUTOUT   = 1024;
     public static final int PBR_FLAG_TRANSLUCENT    = 2048;
     public static final int PBR_FLAG_LAVA = 4096;
+    public static final int PBR_FLAG_AAA_FOLIAGE_SSS = 16384;
     public static final int PBR_FLAG_CLEARCOAT = 32768;
 
     public static final int PBR_FLAGS_FULL_5CH = PBR_FLAG_HAS_5CH_ARRAY
@@ -996,6 +997,69 @@ public final class VulkanPbrMaterialManager {
                 || k.contains("copper_bulb_lit");
     }
 
+    /**
+     * Returns {@code true} for botanical foliage &amp; vegetation that exhibits chlorophyll
+     * wavelength-selective subsurface transmission (green pass, red/blue absorption) and
+     * smooth waxy leaf-cuticle specular sheen. Explicitly excludes non-botanical blocks
+     * like {@code grass_block} (solid soil), {@code cobweb}, rails, ladders, and iron bars.
+     */
+    public static boolean isBotanicalFoliageKey(String key) {
+        if (key == null || key.isEmpty()) return false;
+        String k = key.toLowerCase(Locale.ROOT);
+        int colon = k.indexOf(':');
+        if (colon >= 0) k = k.substring(colon + 1);
+        if (k.startsWith("block/")) k = k.substring("block/".length());
+        if (k.equals("grass_block") || k.startsWith("grass_block_")
+                || k.contains("cobweb") || k.contains("glass") || k.contains("ore")) {
+            return false;
+        }
+        return k.contains("leaves")
+                || k.equals("grass")
+                || k.equals("short_grass")
+                || k.startsWith("tall_grass")
+                || k.contains("dry_grass")
+                || k.contains("seagrass")
+                || k.contains("fern")
+                || k.contains("sapling")
+                || k.contains("vine")
+                || k.contains("azalea")
+                || k.contains("bush")
+                || k.contains("roots")
+                || k.contains("blossom")
+                || k.contains("tulip")
+                || k.contains("daisy")
+                || k.contains("poppy")
+                || k.contains("dandelion")
+                || k.contains("orchid")
+                || k.contains("allium")
+                || k.contains("bluet")
+                || k.contains("cornflower")
+                || k.contains("lily")
+                || k.contains("lilac")
+                || k.contains("peony")
+                || k.contains("petals")
+                || k.contains("sunflower")
+                || k.contains("wither_rose")
+                || k.contains("torchflower")
+                || k.contains("pitcher")
+                || k.contains("dripleaf")
+                || k.contains("moss")
+                || k.contains("bamboo")
+                || k.contains("sugar_cane")
+                || k.contains("kelp")
+                || k.contains("fungus")
+                || k.contains("sprouts")
+                || k.contains("lichen")
+                || k.contains("cactus")
+                || k.contains("wheat")
+                || k.contains("carrots")
+                || k.contains("potatoes")
+                || k.contains("beetroots")
+                || k.contains("nether_wart")
+                || k.contains("crop")
+                || k.contains("stem");
+    }
+
     private static boolean isBiomeTintedFoliageKey(String key) {
         if (key == null || key.isEmpty()) return false;
         // Fixed-color leaves & non-tinted dry/nether/cave plants MUST NOT receive biome vertex tinting
@@ -1102,6 +1166,17 @@ public final class VulkanPbrMaterialManager {
                 || (state.is(net.minecraft.world.level.block.Blocks.GRASS_BLOCK) && effectiveDir != net.minecraft.core.Direction.DOWN)) {
             flags |= PBR_FLAG_FOLIAGE_TINT;
         }
+        if (isLeaves
+                || state.getBlock() instanceof net.minecraft.world.level.block.BushBlock
+                || state.getBlock() instanceof net.minecraft.world.level.block.CropBlock
+                || state.getBlock() instanceof net.minecraft.world.level.block.SugarCaneBlock
+                || state.getBlock() instanceof net.minecraft.world.level.block.VineBlock
+                || isBotanicalFoliageKey(key)) {
+            flags |= PBR_FLAG_AAA_FOLIAGE_SSS;
+        }
+        if (state.is(net.minecraft.world.level.block.Blocks.DIAMOND_BLOCK)) {
+            flags |= PBR_FLAG_CLEARCOAT;
+        }
 
         return new ResolvedBlockFace(slice, sharedPhys, flags, isCutout, isTranslucent, isWater);
     }
@@ -1181,69 +1256,6 @@ public final class VulkanPbrMaterialManager {
         return null;
     }
 
-    public record ResolvedBlockFace(
-            int faceSlice,
-            int sharedPhysicsSlice,
-            int pbrFlags,
-            boolean isCutout,
-            boolean isTranslucent,
-            boolean isWater
-    ) {
-    }
-
-    public PbrMaterialBinding lookupEntityPbrMaterial(String entityTextureKey) {
-        if (entityTextureKey == null || entityTextureKey.isEmpty()) return null;
-        String lower = entityTextureKey.toLowerCase(Locale.ROOT);
-        String stripped = lower.startsWith("entity/") ? lower.substring("entity/".length()) : lower;
-        if (stripped.endsWith(".png")) {
-            stripped = stripped.substring(0, stripped.length() - 4);
-        }
-        int lastSlash = stripped.lastIndexOf('/');
-        String baseName = (lastSlash >= 0) ? stripped.substring(lastSlash + 1) : stripped;
-
-        PbrMaterialBinding b = materialRegistry.get("entity/" + stripped);
-        if (b != null && b.has5ChannelArray()) return b;
-        b = materialRegistry.get("minecraft:entity/" + stripped);
-        if (b != null && b.has5ChannelArray()) return b;
-        b = materialRegistry.get("entity/" + baseName);
-        if (b != null && b.has5ChannelArray()) return b;
-        b = materialRegistry.get("minecraft:entity/" + baseName);
-        if (b != null && b.has5ChannelArray()) return b;
-        return lookupRegistered5ChMaterial(lower);
-    }
-
-    private PbrMaterialBinding lookupRegistered5ChMaterial(String name) {
-        if (name == null || name.isEmpty()) return null;
-        String lower = name.toLowerCase(Locale.ROOT);
-        PbrMaterialBinding b = materialRegistry.get(lower);
-        if (b != null && b.has5ChannelArray()) return b;
-        b = materialRegistry.get("minecraft:" + lower);
-        if (b != null && b.has5ChannelArray()) return b;
-        String canonical = mapCatalogNameToMinecraftKey(lower);
-        b = materialRegistry.get(canonical);
-        if (b != null && b.has5ChannelArray()) return b;
-        return null;
-    }
-
-    /**
-     * Registers a 6-face directional PBR block material from discovered face suffixes:
-     * {@code _top, _bottom, _xx, _zz, _yy, _vside, _hside, _north, _south, _east, _west}.
-     *
-     * @param baseCatalogName    Base block name (e.g. {@code "ancient_debris"}, {@code "crafting_table"}, {@code "oak_log"})
-     * @param faceSlices         Map of {@link FaceOrientationSuffix} &rarr; allocated array slice index
-     * @param sharedPhysicsSlice Shared physics slice for grouped blocks ({@code wools}, {@code concretes}, {@code glass_panes}), or 0
-     * @param channelFlags       Bitmask of present PBR channels ({@code PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | ...})
-     * @param enablePom          Whether Parallax Occlusion Mapping is active
-     */
-    public PbrMaterialBinding registerDirectionalBlockMaterial(
-            String baseCatalogName,
-            Map<FaceOrientationSuffix, Integer> faceSlices,
-            int sharedPhysicsSlice,
-            int channelFlags,
-            boolean enablePom) {
-        return registerDirectionalMaterialWithPrefix("", baseCatalogName, faceSlices, sharedPhysicsSlice, channelFlags, enablePom);
-    }
-
     public PbrMaterialBinding registerDirectionalMaterialWithPrefix(
             String safePrefix,
             String baseCatalogName,
@@ -1287,6 +1299,9 @@ public final class VulkanPbrMaterialManager {
         }
         if (isBiomeTintedFoliageKey(canonicalKey)) {
             flags |= PBR_FLAG_FOLIAGE_TINT;
+        }
+        if (isBotanicalFoliageKey(canonicalKey)) {
+            flags |= PBR_FLAG_AAA_FOLIAGE_SSS;
         }
         if (canonicalKey.contains("leaves") || canonicalKey.contains("mushroom") || canonicalKey.contains("cactus")
                 || canonicalKey.contains("sapling") || canonicalKey.contains("fern") || canonicalKey.contains("grass")
@@ -1342,6 +1357,76 @@ public final class VulkanPbrMaterialManager {
             materialRegistry.put("minecraft:" + rawLower, binding);
         }
         return binding;
+    }
+
+    public PbrMaterialBinding lookupEntityPbrMaterial(String entityTextureKey) {
+        if (entityTextureKey == null || entityTextureKey.isEmpty()) return null;
+        String lower = entityTextureKey.toLowerCase(Locale.ROOT);
+        String stripped = lower.startsWith("entity/") ? lower.substring("entity/".length()) : lower;
+        if (stripped.endsWith(".png")) {
+            stripped = stripped.substring(0, stripped.length() - 4);
+        }
+        int lastSlash = stripped.lastIndexOf('/');
+        String baseName = (lastSlash >= 0) ? stripped.substring(lastSlash + 1) : stripped;
+
+        PbrMaterialBinding b = materialRegistry.get("entity/" + stripped);
+        if (b != null && b.has5ChannelArray()) return b;
+        b = materialRegistry.get("minecraft:entity/" + stripped);
+        if (b != null && b.has5ChannelArray()) return b;
+        b = materialRegistry.get("entity/" + baseName);
+        if (b != null && b.has5ChannelArray()) return b;
+        b = materialRegistry.get("minecraft:entity/" + baseName);
+        if (b != null && b.has5ChannelArray()) return b;
+        return lookupRegistered5ChMaterial(lower);
+    }
+
+    private PbrMaterialBinding lookupRegistered5ChMaterial(String name) {
+        if (name == null || name.isEmpty()) return null;
+        String lower = name.toLowerCase(Locale.ROOT);
+        PbrMaterialBinding b = materialRegistry.get(lower);
+        if (b != null && b.has5ChannelArray()) return b;
+        b = materialRegistry.get("minecraft:" + lower);
+        if (b != null && b.has5ChannelArray()) return b;
+        String canonical = mapCatalogNameToMinecraftKey(lower);
+        b = materialRegistry.get(canonical);
+        if (b != null && b.has5ChannelArray()) return b;
+        return null;
+    }
+
+    /**
+     * Registers a 6-face directional PBR block material from discovered face suffixes:
+     * {@code _top, _bottom, _xx, _zz, _yy, _vside, _hside, _north, _south, _east, _west}.
+     *
+     * @param baseCatalogName    Base block name (e.g. {@code "ancient_debris"}, {@code "crafting_table"}, {@code "oak_log"})
+     * @param faceSlices         Map of {@link FaceOrientationSuffix} &rarr; allocated array slice index
+     * @param sharedPhysicsSlice Shared physics slice for grouped blocks ({@code wools}, {@code concretes}, {@code glass_panes}), or 0
+     * @param channelFlags       Bitmask of present PBR channels ({@code PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | ...})
+     * @param enablePom          Whether Parallax Occlusion Mapping is active
+     */
+    public PbrMaterialBinding registerDirectionalBlockMaterial(
+            String baseCatalogName,
+            Map<FaceOrientationSuffix, Integer> faceSlices,
+            int sharedPhysicsSlice,
+            int channelFlags,
+            boolean enablePom) {
+        return registerDirectionalMaterialWithPrefix("", baseCatalogName, faceSlices, sharedPhysicsSlice, channelFlags, enablePom);
+    }
+
+    public record ResolvedBlockFace(
+            int faceSlice,
+            int sharedPhysicsSlice,
+            int pbrFlags,
+            boolean isCutout,
+            boolean isTranslucent,
+            boolean isWater
+    ) {
+        public boolean isOpticalDielectric() {
+            return (pbrFlags & PBR_FLAG_CLEARCOAT) != 0 && !isWater;
+        }
+
+        public boolean isFoliageSss() {
+            return (pbrFlags & PBR_FLAG_AAA_FOLIAGE_SSS) != 0;
+        }
     }
 
     public boolean registerBlockAtlasSprite(String namespace, String rawPath, float u0, float u1, float v0, float v1) {

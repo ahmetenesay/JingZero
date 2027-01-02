@@ -1,0 +1,180 @@
+#version 460
+#extension GL_EXT_ray_tracing : require
+#extension GL_GOOGLE_include_directive : enable
+
+#include "modules/hwrt_core_types.glsl"
+
+hitAttributeEXT vec2 attribs;
+
+layout(location = 1) rayPayloadInEXT ShadowPayload shadowPrd;
+
+void sampleShadowSurface(GeometryInstanceRecord rec, inout uint effFlags, out vec4 texSample, out vec3 vertexTint, out bool isAlreadyLinear) {
+    vec2 uv = vec2(0.0);
+    f16vec3 geomNormal16 = f16vec3(0.0, 1.0, 0.0);
+    vertexTint = vec3(1.0);
+    isAlreadyLinear = false;
+
+    if (rec.vertexBufferBDA != 0ul) {
+        uint i0 = uint(gl_PrimitiveID) * 3u;
+        uint i1 = i0 + 1u;
+        uint i2 = i0 + 2u;
+        if (rec.indexBufferBDA != 0ul) {
+            ModelIndexBuffer ibuf = ModelIndexBuffer(rec.indexBufferBDA);
+            i0 = ibuf.indices[i0];
+            i1 = ibuf.indices[i1];
+            i2 = ibuf.indices[i2];
+        }
+
+        float w0 = 1.0 - attribs.x - attribs.y;
+        float w1 = attribs.x;
+        float w2 = attribs.y;
+
+        if ((effFlags & PBR_FLAG_IS_ENTITY_PART) == 0u) {
+            ChunkVertex32Buffer cbuf = ChunkVertex32Buffer(rec.vertexBufferBDA);
+            PackedChunkVertex32 v0 = cbuf.vertices[i0];
+            uint vFaceSlice = uint(round(max(0.0, float(v0.posAndUvU16.w))));
+            uint vPbrFlags  = ((v0.packedLight >> 8u) & 0xFFu) | (((v0.packedLight >> 24u) & 0xFFu) << 8u);
+            effFlags |= vPbrFlags;
+
+            // Chlorophyll-style ultra-fast opaque/cutout foliage shadow path: skip vertex color unpack & pow(2.2)!
+            if ((effFlags & (PBR_FLAG_ALPHA_CUTOUT | PBR_FLAG_TRANSLUCENT | PBR_FLAG_CLEARCOAT)) == 0u) {
+                texSample = vec4(1.0);
+                isAlreadyLinear = true;
+                return;
+            }
+            if ((effFlags & (PBR_FLAG_TRANSLUCENT | PBR_FLAG_CLEARCOAT)) == 0u && isAdaptiveDistRasterEnabled() && gl_HitTEXT >= getAdaptiveRtCutoffDist()) {
+                texSample = vec4(1.0);
+                isAlreadyLinear = true;
+                return;
+            }
+            PackedChunkVertex32 v1 = cbuf.vertices[i1];
+            PackedChunkVertex32 v2 = cbuf.vertices[i2];
+            uv = v0.uv32 * w0 + v1.uv32 * w1 + v2.uv32 * w2;
+
+            if ((effFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
+                vec3 c0 = vec3(float(v0.packedColor & 0xFFu), float((v0.packedColor >> 8u) & 0xFFu), float((v0.packedColor >> 16u) & 0xFFu)) * (1.0 / 255.0);
+                vec3 c1 = vec3(float(v1.packedColor & 0xFFu), float((v1.packedColor >> 8u) & 0xFFu), float((v1.packedColor >> 16u) & 0xFFu)) * (1.0 / 255.0);
+                vec3 c2 = vec3(float(v2.packedColor & 0xFFu), float((v2.packedColor >> 8u) & 0xFFu), float((v2.packedColor >> 16u) & 0xFFu)) * (1.0 / 255.0);
+                vertexTint = jzSrgbToLinear(c0 * w0 + c1 * w1 + c2 * w2);
+                if ((vPbrFlags & PBR_FLAG_DH_PALETTE_NOISE) != 0u) {
+                    texSample = vec4(vertexTint, 0.45);
+                    isAlreadyLinear = true;
+                    return;
+                }
+            }
+            if (vFaceSlice > 0u || (vPbrFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
+                float baseMip = getBaseTextureMip();
+                float sLod = clamp(log2(max(1.0, gl_HitTEXT * 0.08)) + baseMip, baseMip, 6.0);
+                texSample = textureLod(BlockTextures, vec3(uv, float(vFaceSlice)), sLod);
+                vertexTint = vec3(1.0);
+                isAlreadyLinear = true; // VK_FORMAT_BC7_SRGB_BLOCK hardware-decoded to linear!
+                return;
+            }
+            geomNormal16 = f16BarycentricLerp3(v0.normalAndUvV16.xyz, v1.normalAndUvV16.xyz, v2.normalAndUvV16.xyz, f16vec2(attribs));
+        } else {
+            ModelVertex16Buffer vbuf = ModelVertex16Buffer(rec.vertexBufferBDA);
+            PackedModelVertex16 v0 = vbuf.vertices[i0];
+            PackedModelVertex16 v1 = vbuf.vertices[i1];
+            PackedModelVertex16 v2 = vbuf.vertices[i2];
+            f16vec2 bary16 = f16vec2(attribs);
+            uv = vec2(f16BarycentricLerp2(
+                    f16vec2(v0.posAndScale.w, v0.normalAndUv.w),
+                    f16vec2(v1.posAndScale.w, v1.normalAndUv.w),
+                    f16vec2(v2.posAndScale.w, v2.normalAndUv.w), bary16));
+            geomNormal16 = f16BarycentricLerp3(v0.normalAndUv.xyz, v1.normalAndUv.xyz, v2.normalAndUv.xyz, bary16);
+        }
+    }
+
+    uint sliceId = resolveDirectionalFaceSlice(geomNormal16, rec);
+    if ((effFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
+        bool isEntityCutout = ((effFlags & PBR_FLAG_IS_ENTITY_PART) != 0u)
+                           && ((effFlags & PBR_FLAG_ALPHA_CUTOUT) != 0u);
+        if (isEntityCutout) {
+            vec2 safeUv = (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) ? fract(uv) : uv;
+            int maxMip = max(0, textureQueryLevels(BlockTextures) - 1);
+            int activeMip = clamp(int(round(getBaseTextureMip())), 0, maxMip);
+            ivec2 dim = max(textureSize(BlockTextures, activeMip).xy, ivec2(1));
+            ivec2 px = clamp(ivec2(floor(safeUv * vec2(dim))), ivec2(0), dim - ivec2(1));
+            texSample = texelFetch(BlockTextures, ivec3(px, int(sliceId)), activeMip);
+            isAlreadyLinear = true;
+            return;
+        }
+        float baseMip = getBaseTextureMip();
+        float sLod = clamp(log2(max(1.0, gl_HitTEXT * 0.08)) + baseMip, baseMip, 6.0);
+        texSample = textureLod(BlockTextures, vec3(uv, float(sliceId)), sLod);
+        isAlreadyLinear = true;
+    } else {
+        texSample = textureLod(globalTextures[nonuniformEXT(min(sliceId, 4095u))], uv, 0.0);
+        isAlreadyLinear = false;
+    }
+}
+
+void main() {
+    uint instanceIdx = uint(max(0, gl_InstanceCustomIndexEXT));
+    GeometryInstanceRecord rec = instanceRecords[instanceIdx];
+    uint effFlags = rec.materialInfo.y & 0xFFFFu;
+
+    vec4 texSample;
+    vec3 vertexTint;
+    bool isAlreadyLinear;
+    sampleShadowSurface(rec, effFlags, texSample, vertexTint, isAlreadyLinear);
+
+    if ((effFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
+        // Real Exponential Beer-Lambert Spectral Light Transmission through stained glass, glass panes & water!
+        vec3 linearCol = (isAlreadyLinear ? max(texSample.rgb, vec3(0.0)) : jzSrgbToLinear(texSample.rgb)) * vertexTint;
+        float maxC = max(linearCol.r, max(linearCol.g, linearCol.b));
+        float minC = min(linearCol.r, min(linearCol.g, linearCol.b));
+        float sat  = (maxC > 1e-4) ? ((maxC - minC) / maxC) : 0.0;
+
+        // Only truly opaque achromatic glass frame bezels (alpha >= 0.96 & colorless) block light;
+        // chromatic stained glass (purple/red/cyan/emerald) NEVER gets killed by opaque-frame cutoff!
+        if (texSample.a >= 0.96 && sat < 0.08) {
+            shadowPrd.visibility = float16_t(0.0);
+            terminateRayEXT;
+        }
+
+        vec3 tintMul;
+        if (sat < 0.08 && texSample.a < 0.14) {
+            // Clear crystal glass: transmits crisp uncolored light cleanly (4% Fresnel loss)
+            tintMul = vec3(0.95);
+        } else if (sat >= 0.08) {
+            // True Exponential Beer-Lambert Chromatic Absorption:
+            // Pure spectral filtering (ZERO white light leak!) so purple stained glass around a sea lantern/beacon
+            // or sunlit cathedral window casts VIVID, unmistakable saturated purple light onto terrain!
+            vec3 spectralHue = clamp(linearCol / max(maxC, 0.04), vec3(0.015), vec3(1.0));
+            // Optical thickness scales with alpha (front + back face of a 1m glass block hits rahit twice -> crisp rich color)
+            float opticalPow = clamp(0.85 + texSample.a * 0.75, 0.85, 1.55);
+            vec3 beerTrans = pow(spectralHue, vec3(opticalPow));
+            // Preserve luminous transmission energy while keeping strong spectral purity
+            float transEnergy = mix(0.96, 0.82, clamp(texSample.a * 0.55, 0.0, 1.0));
+            tintMul = beerTrans * transEnergy;
+        } else {
+            // Achromatic tinted/smoked/frosted glass (black/gray/white stained glass)
+            float smokeAmt   = clamp(0.45 + texSample.a * 0.65, 0.45, 0.90);
+            vec3 targetTint  = clamp(linearCol, vec3(0.08), vec3(0.95));
+            tintMul = mix(vec3(1.0), targetTint, smokeAmt);
+        }
+        shadowPrd.shadowColorTint = toFp16Unit3(vec3(shadowPrd.shadowColorTint) * tintMul);
+        ignoreIntersectionEXT;
+    } else if ((effFlags & PBR_FLAG_CLEARCOAT) != 0u && (effFlags & PBR_FLAG_IS_ENTITY_PART) == 0u) {
+        // Transparent crystalline dielectric (Diamond Block): passes sparkling aquamarine-prismatic caustics!
+        vec3 crystalCol = (isAlreadyLinear ? max(texSample.rgb, vec3(0.0)) : jzSrgbToLinear(texSample.rgb)) * vertexTint;
+        float maxD = max(crystalCol.r, max(crystalCol.g, crystalCol.b));
+        vec3 crystalHue = clamp(crystalCol / max(maxD, 0.12), vec3(0.28, 0.68, 0.80), vec3(1.0));
+        // Diamond high IOR (2.417) reflects ~17% per surface -> ~76% crystalline caustic transmission per face
+        vec3 diamondTint = mix(vec3(0.68, 0.94, 1.0), crystalHue, 0.45) * 0.82;
+        shadowPrd.shadowColorTint = toFp16Unit3(vec3(shadowPrd.shadowColorTint) * diamondTint);
+        ignoreIntersectionEXT;
+    } else if ((effFlags & PBR_FLAG_ALPHA_CUTOUT) != 0u) {
+        float cutoff = ((effFlags & PBR_FLAG_IS_ENTITY_PART) != 0u) ? 0.12 : 0.5;
+        if (texSample.a < cutoff) {
+            // Sunlight streams through gaps between leaves, foliage & transparent entity overlay cutouts
+            ignoreIntersectionEXT;
+        }
+        shadowPrd.visibility = float16_t(0.0);
+        terminateRayEXT;
+    } else {
+        shadowPrd.visibility = float16_t(0.0);
+        terminateRayEXT;
+    }
+}

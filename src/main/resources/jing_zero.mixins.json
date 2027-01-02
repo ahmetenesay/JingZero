@@ -121,6 +121,7 @@
       "LeashKnotRendererMixin",
       "ItemInHandRendererMixin",
       "ItemModelGeneratorMixin",
+      "BlockModelFoliage3DMixin",
       "ItemRendererGpuMixin",
       "BufferSourceMixin",
       "ScreenshotMixin",

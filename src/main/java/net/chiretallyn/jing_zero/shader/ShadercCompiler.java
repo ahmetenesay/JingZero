@@ -138,20 +138,30 @@ public final class ShadercCompiler {
                 java.nio.file.Path spvFile = root.resolve(relSpv);
                 if (!java.nio.file.Files.isRegularFile(glslFile)) continue;
                 long glslMtime = java.nio.file.Files.getLastModifiedTime(glslFile).toMillis();
-                java.nio.file.Path commonFile = root.resolve("shaders/vulkan/main/common.glsl");
+                java.nio.file.Path commonFile = root.resolve("shaders/vulkan/dgpu/hwrt/common.glsl");
                 if (java.nio.file.Files.isRegularFile(commonFile)) {
                     glslMtime = Math.max(glslMtime, java.nio.file.Files.getLastModifiedTime(commonFile).toMillis());
                 }
-                java.nio.file.Path raygenImpl = root.resolve("shaders/vulkan/main/primary_raygen_impl.glsl");
+                java.nio.file.Path raygenImpl = root.resolve("shaders/vulkan/dgpu/hwrt/primary_raygen_impl.glsl");
                 if (java.nio.file.Files.isRegularFile(raygenImpl)) {
                     glslMtime = Math.max(glslMtime, java.nio.file.Files.getLastModifiedTime(raygenImpl).toMillis());
                 }
-                java.nio.file.Path modulesDir = root.resolve("shaders/vulkan/main/modules");
+                java.nio.file.Path modulesDir = root.resolve("shaders/vulkan/dgpu/hwrt/modules");
                 if (java.nio.file.Files.isDirectory(modulesDir)) {
                     try (var stream = java.nio.file.Files.list(modulesDir)) {
                         for (java.nio.file.Path mod : stream.toList()) {
                             if (mod.toString().endsWith(".glsl") && java.nio.file.Files.isRegularFile(mod)) {
                                 glslMtime = Math.max(glslMtime, java.nio.file.Files.getLastModifiedTime(mod).toMillis());
+                            }
+                        }
+                    }
+                }
+                java.nio.file.Path igpuDir = root.resolve("shaders/vulkan/igpu");
+                if (java.nio.file.Files.isDirectory(igpuDir)) {
+                    try (var stream = java.nio.file.Files.list(igpuDir)) {
+                        for (java.nio.file.Path inc : stream.toList()) {
+                            if (inc.toString().endsWith(".glsl") && java.nio.file.Files.isRegularFile(inc)) {
+                                glslMtime = Math.max(glslMtime, java.nio.file.Files.getLastModifiedTime(inc).toMillis());
                             }
                         }
                     }
@@ -342,7 +352,7 @@ public final class ShadercCompiler {
             contentBytes = readDevWorkspaceFileBytes(resolved);
         }
         if (contentBytes == null && !req.startsWith("/")) {
-            String fallback = "/shaders/vulkan/main/" + req;
+            String fallback = "/shaders/vulkan/dgpu/hwrt/" + req;
             String javaFallback = JingZeroShaderSources.getJavaGlslSource(fallback);
             contentBytes = (javaFallback != null) ? javaFallback.getBytes(StandardCharsets.UTF_8) : readClasspathBytes(fallback);
             if (contentBytes == null) {
@@ -423,21 +433,30 @@ public final class ShadercCompiler {
         String base = spvPath.substring(0, spvPath.length() - 4);
         List<String> baseCandidates = new ArrayList<>(3);
         baseCandidates.add(base);
+        String[] subDirs = {
+                "dgpu/hwrt/",
+                "dgpu/hwrt/ser/",
+                "dgpu/hwrt/fluid/",
+                "dgpu/hwrt/post/",
+                "dgpu/swpt/",
+                "dgpu/raster/",
+                "dgpu/raster/meshlet/",
+                "dgpu/raster/meshlet_gbuf/",
+                "dgpu/raster/meshlet_shadow/",
+                "dgpu/raster/hiz/",
+                "dgpu/raster/terrain/",
+                "dgpu/raster/video/",
+                "igpu/"
+        };
         if (base.contains("/shaders/vulkan/compiled/")) {
-            baseCandidates.add(base.replace("/shaders/vulkan/compiled/", "/shaders/vulkan/main/"));
-            baseCandidates.add(base.replace("/shaders/vulkan/compiled/", "/shaders/vulkan/fluid/"));
-            baseCandidates.add(base.replace("/shaders/vulkan/compiled/", "/shaders/vulkan/meshlet/"));
-            baseCandidates.add(base.replace("/shaders/vulkan/compiled/", "/shaders/vulkan/post/"));
-            baseCandidates.add(base.replace("/shaders/vulkan/compiled/", "/shaders/vulkan/hiz/"));
-            baseCandidates.add(base.replace("/shaders/vulkan/compiled/", "/shaders/vulkan/terrain/"));
+            for (String sub : subDirs) {
+                baseCandidates.add(base.replace("/shaders/vulkan/compiled/", "/shaders/vulkan/" + sub));
+            }
         } else if (base.startsWith("shaders/vulkan/compiled/")) {
             String tail = base.substring("shaders/vulkan/compiled/".length());
-            baseCandidates.add("shaders/vulkan/main/" + tail);
-            baseCandidates.add("shaders/vulkan/fluid/" + tail);
-            baseCandidates.add("shaders/vulkan/meshlet/" + tail);
-            baseCandidates.add("shaders/vulkan/post/" + tail);
-            baseCandidates.add("shaders/vulkan/hiz/" + tail);
-            baseCandidates.add("shaders/vulkan/terrain/" + tail);
+            for (String sub : subDirs) {
+                baseCandidates.add("shaders/vulkan/" + sub + tail);
+            }
         }
         String[] exts = {".rgen", ".rmiss", ".rchit", ".rahit", ".task", ".mesh", ".comp", ".vert", ".frag", ".glsl"};
         for (String baseCand : baseCandidates) {

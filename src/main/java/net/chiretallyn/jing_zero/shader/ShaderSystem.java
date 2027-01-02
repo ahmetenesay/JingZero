@@ -70,7 +70,7 @@ public final class ShaderSystem {
     }
 
     public static final int MAX_SSBO_INSTANCES = 16384;
-    private static final long CAMERA_UBO_SIZE = 1440L; // 592B base + 384B Wither + 96B SunShadow + 32B HeldLight + 80B VklAnchor/Fire + 256B DynColoredLights[8]
+    private static final long CAMERA_UBO_SIZE = 1696L; // 592B base + 384B Wither + 96B SunShadow + 32B HeldLight + 80B VklAnchor/Fire + 512B DynColoredLights[16]
     private static final int FLUID_GRID_SIZE = 256;
     private static final float FLUID_DOMAIN_METERS = 64.0f;
     private static final float FLUID_TEXEL_METERS = FLUID_DOMAIN_METERS / FLUID_GRID_SIZE; // 0.25m/texel
@@ -558,6 +558,8 @@ public final class ShaderSystem {
     private final float[] cachedHeldLight8 = new float[8];
     private final float[] cachedDynLightsPosRad32 = new float[32];
     private final float[] cachedDynLightsColPow32 = new float[32];
+    private final float[] cachedDynLightsPosRad64 = new float[64];
+    private final float[] cachedDynLightsColPow64 = new float[64];
     private MemorySegment moonImage = MemorySegment.NULL;
     private MemorySegment moonMemory = MemorySegment.NULL;
     private MemorySegment moonView = MemorySegment.NULL;
@@ -1061,20 +1063,21 @@ public final class ShaderSystem {
             return true;
         }
         if (key.contains("beacon")) {
-            // Pure neutral-cool white so surrounding stained glass (purple/red/gold/etc.) projects true vivid color!
-            out5[0] = radius * 1.40f;
-            out5[1] = 0.88f;
-            out5[2] = 0.96f;
+            // Pure high-CRI neutral white so surrounding stained glass (purple/red/gold/etc.) projects true vivid color!
+            out5[0] = radius * 1.55f;
+            out5[1] = 0.96f;
+            out5[2] = 0.98f;
             out5[3] = 1.00f;
-            out5[4] = power * 1.45f;
+            out5[4] = power * 1.65f;
             return true;
         }
         if (key.contains("sea_lantern") || key.contains("conduit")) {
-            out5[0] = radius * 1.25f;
-            out5[1] = 0.42f;
-            out5[2] = 0.94f;
+            // Luminous pearl-cyan white with balanced red spectrum so purple/red/amber stained glass transmits vivid hues
+            out5[0] = radius * 1.40f;
+            out5[1] = 0.76f;
+            out5[2] = 0.96f;
             out5[3] = 1.00f;
-            out5[4] = power * 1.20f;
+            out5[4] = power * 1.45f;
             return true;
         }
         if (key.contains("amethyst") || key.contains("crying_obsidian") || key.contains("respawn_anchor") || key.contains("nether_portal")) {
@@ -1127,12 +1130,13 @@ public final class ShaderSystem {
         }
         if (key.contains("torch") || key.contains("lantern") || key.contains("glowstone") || key.contains("shroomlight")
                 || key.contains("campfire") || key.contains("jack_o_lantern") || key.contains("ochre_froglight")
-                || key.contains("fire") || key.contains("candle") || key.contains("furnace") || key.contains("smoker")) {
-            out5[0] = radius;
+                || key.contains("fire") || key.contains("candle") || key.contains("furnace") || key.contains("smoker")
+                || key.contains("copper_bulb")) {
+            out5[0] = radius * 1.15f;
             out5[1] = 1.00f;
-            out5[2] = 0.60f;
-            out5[3] = 0.18f;
-            out5[4] = power;
+            out5[2] = 0.68f;
+            out5[3] = 0.28f;
+            out5[4] = power * 1.15f;
             return true;
         }
         // Generic modded emissive fallback (warm neutral ivory)
@@ -2687,7 +2691,8 @@ public final class ShaderSystem {
 
     /**
      * Scans nearby placed emissive blocks around the camera (throttled ~5x/sec, zero stutter) and fills
-     * the 8 closest colored RGB point light slots for parity across HWRT, Compute PT, and Rasterize.
+     * the 16 closest colored RGB point light slots (sorted nearest-first) for HWRT/Compute PT, while
+     * mirroring the closest 8 slots into {@code cachedDynLightsPosRad32/ColPow32} for Mode 2 Rasterize.
      */
     private void refreshNearbyColoredBlockLights(net.minecraft.client.Minecraft mc, float camX, float camY, float camZ) {
         long nowNs = System.nanoTime();
@@ -2695,6 +2700,8 @@ public final class ShaderSystem {
             return;
         }
         lastColoredLightScanNanos = nowNs;
+        java.util.Arrays.fill(cachedDynLightsPosRad64, 0.0f);
+        java.util.Arrays.fill(cachedDynLightsColPow64, 0.0f);
         java.util.Arrays.fill(cachedDynLightsPosRad32, 0.0f);
         java.util.Arrays.fill(cachedDynLightsColPow32, 0.0f);
         if (mc == null || mc.level == null) {
@@ -2703,12 +2710,13 @@ public final class ShaderSystem {
         final int cx = (int) Math.floor(camX);
         final int cy = (int) Math.floor(camY);
         final int cz = (int) Math.floor(camZ);
-        final int rad = 14;
-        final int yRad = 8;
-        final int maxLights = 8;
+        final int rad = 22;
+        final int yRad = 10;
+        final int maxLights = 16;
         float[] bestDistSq = new float[maxLights];
         java.util.Arrays.fill(bestDistSq, Float.MAX_VALUE);
         net.minecraft.core.BlockPos.MutableBlockPos mpos = new net.minecraft.core.BlockPos.MutableBlockPos();
+        net.minecraft.core.BlockPos.MutableBlockPos npos = new net.minecraft.core.BlockPos.MutableBlockPos();
         net.minecraft.world.level.Level lvl = mc.level;
         float[] spec = new float[5];
         for (int dy = -yRad; dy <= yRad; dy += 1) {
@@ -2724,41 +2732,84 @@ public final class ShaderSystem {
                     if (emit < 3) continue;
                     if (!classifyBlockLightColor(st.getBlock(), emit, spec)) continue;
                     float wx = x + 0.5f, wy = y + 0.5f, wz = z + 0.5f;
+                    // Floor-recessed emitter under a stained-glass block: elevate near top face so shadow rays
+                    // enter the stained glass above without self-clipping the opaque floor lip
+                    if (y + 1 < lvl.getMaxBuildHeight()) {
+                        npos.set(x, y + 1, z);
+                        var above = lvl.getBlockState(npos);
+                        if (above.getBlock() instanceof net.minecraft.world.level.block.HalfTransparentBlock
+                                || above.is(net.minecraft.world.level.block.Blocks.TINTED_GLASS)) {
+                            boolean buriedSides =
+                                    lvl.getBlockState(npos.set(x + 1, y, z)).canOcclude()
+                                            && lvl.getBlockState(npos.set(x - 1, y, z)).canOcclude()
+                                            && lvl.getBlockState(npos.set(x, y, z + 1)).canOcclude()
+                                            && lvl.getBlockState(npos.set(x, y, z - 1)).canOcclude();
+                            if (buriedSides) {
+                                wy = y + 0.96f;
+                            }
+                        }
+                    }
                     float d2 = (wx - camX) * (wx - camX) + (wy - camY) * (wy - camY) + (wz - camZ) * (wz - camZ);
-                    // Weighted insertion into top-8 closest strong lights (merge same color near neighbor if slot full)
                     int worst = 0;
                     for (int k = 1; k < maxLights; k++) {
                         if (bestDistSq[k] > bestDistSq[worst]) worst = k;
                     }
                     if (d2 < bestDistSq[worst]) {
-                        // Skip duplicate cluster of same color within 1.8m (lets diverse colors fill all 8 slots!)
+                        // Only skip near-duplicate emitter of the SAME color within 1.2m so adjacent distinct lights stay sharp
                         boolean dup = false;
                         for (int k = 0; k < maxLights; k++) {
                             if (bestDistSq[k] < Float.MAX_VALUE) {
-                                float ex = cachedDynLightsPosRad32[k * 4] - wx;
-                                float ey = cachedDynLightsPosRad32[k * 4 + 1] - wy;
-                                float ez = cachedDynLightsPosRad32[k * 4 + 2] - wz;
-                                if (ex * ex + ey * ey + ez * ez < 3.24f) {
-                                    dup = true;
-                                    break;
+                                float ex = cachedDynLightsPosRad64[k * 4] - wx;
+                                float ey = cachedDynLightsPosRad64[k * 4 + 1] - wy;
+                                float ez = cachedDynLightsPosRad64[k * 4 + 2] - wz;
+                                if (ex * ex + ey * ey + ez * ez < 1.44f) {
+                                    float cr = Math.abs(cachedDynLightsColPow64[k * 4] - spec[1]);
+                                    float cg = Math.abs(cachedDynLightsColPow64[k * 4 + 1] - spec[2]);
+                                    float cb = Math.abs(cachedDynLightsColPow64[k * 4 + 2] - spec[3]);
+                                    if (cr + cg + cb < 0.25f) {
+                                        dup = true;
+                                        break;
+                                    }
                                 }
                             }
                         }
                         if (!dup) {
                             bestDistSq[worst] = d2;
-                            cachedDynLightsPosRad32[worst * 4] = wx;
-                            cachedDynLightsPosRad32[worst * 4 + 1] = wy;
-                            cachedDynLightsPosRad32[worst * 4 + 2] = wz;
-                            cachedDynLightsPosRad32[worst * 4 + 3] = spec[0];
-                            cachedDynLightsColPow32[worst * 4] = spec[1];
-                            cachedDynLightsColPow32[worst * 4 + 1] = spec[2];
-                            cachedDynLightsColPow32[worst * 4 + 2] = spec[3];
-                            cachedDynLightsColPow32[worst * 4 + 3] = spec[4];
+                            cachedDynLightsPosRad64[worst * 4] = wx;
+                            cachedDynLightsPosRad64[worst * 4 + 1] = wy;
+                            cachedDynLightsPosRad64[worst * 4 + 2] = wz;
+                            cachedDynLightsPosRad64[worst * 4 + 3] = spec[0];
+                            cachedDynLightsColPow64[worst * 4] = spec[1];
+                            cachedDynLightsColPow64[worst * 4 + 1] = spec[2];
+                            cachedDynLightsColPow64[worst * 4 + 2] = spec[3];
+                            cachedDynLightsColPow64[worst * 4 + 3] = spec[4];
                         }
                     }
                 }
             }
         }
+        // Sort active lights ascending by distance from camera so slots 0..7 are always the closest 8
+        for (int i = 0; i < maxLights - 1; i++) {
+            int minIdx = i;
+            for (int j = i + 1; j < maxLights; j++) {
+                if (bestDistSq[j] < bestDistSq[minIdx]) minIdx = j;
+            }
+            if (minIdx != i) {
+                float tmpD = bestDistSq[i];
+                bestDistSq[i] = bestDistSq[minIdx];
+                bestDistSq[minIdx] = tmpD;
+                for (int c = 0; c < 4; c++) {
+                    float tp = cachedDynLightsPosRad64[i * 4 + c];
+                    cachedDynLightsPosRad64[i * 4 + c] = cachedDynLightsPosRad64[minIdx * 4 + c];
+                    cachedDynLightsPosRad64[minIdx * 4 + c] = tp;
+                    float tc = cachedDynLightsColPow64[i * 4 + c];
+                    cachedDynLightsColPow64[i * 4 + c] = cachedDynLightsColPow64[minIdx * 4 + c];
+                    cachedDynLightsColPow64[minIdx * 4 + c] = tc;
+                }
+            }
+        }
+        System.arraycopy(cachedDynLightsPosRad64, 0, cachedDynLightsPosRad32, 0, 32);
+        System.arraycopy(cachedDynLightsColPow64, 0, cachedDynLightsColPow32, 0, 32);
     }
 
     /**
@@ -4177,13 +4228,13 @@ public final class ShaderSystem {
             bb.putFloat(vklFire8[i]);
         }
 
-        // Dynamic RGB Colored Block Lights (8 nearest distinct colored emissive blocks: bytes 1184..1439)
+        // Dynamic RGB Colored Block Lights (16 nearest emissive blocks: bytes 1184..1695)
         refreshNearbyColoredBlockLights(mc, camX, camY, camZ);
-        for (int i = 0; i < 32; i++) {
-            bb.putFloat(cachedDynLightsPosRad32[i]);
+        for (int i = 0; i < 64; i++) {
+            bb.putFloat(cachedDynLightsPosRad64[i]);
         }
-        for (int i = 0; i < 32; i++) {
-            bb.putFloat(cachedDynLightsColPow32[i]);
+        for (int i = 0; i < 64; i++) {
+            bb.putFloat(cachedDynLightsColPow64[i]);
         }
 
         System.arraycopy(scratchCurViewProj, 0, prevViewProj, 0, 16);

@@ -282,7 +282,6 @@ dependencies {
     compileOnly 'org.lwjgl:lwjgl-opengl:3.3.1'
     compileOnly 'it.unimi.dsi:fastutil:8.5.9'
 
-
     // Database: SQLite JDBC (SQLite 3.49.1) - bound to both implementation and Forge minecraftLibrary for runClient ModLauncher
     implementation 'org.xerial:sqlite-jdbc:3.49.1.0'
     minecraftLibrary 'org.xerial:sqlite-jdbc:3.49.1.0'
@@ -526,12 +525,20 @@ tasks.named('jar', Jar).configure {
         entryCompression = ZipEntryCompression.STORED
     }
     // Package Streamline/DLSS Release DLLs into assemble/jar output instead of DEVELOPMENT DLLs
-    def dlssRelDir = file("${projectDir}/natives/dlss_release/windows-x64")
-    if (dlssRelDir.exists()) {
+    def dlssRelX64Dir = file("${projectDir}/natives/dlss_release/windows-x64")
+    if (dlssRelX64Dir.exists()) {
         exclude 'natives/dlss/windows-x64/*.dll'
-        from(dlssRelDir) {
+        from(dlssRelX64Dir) {
             include '*.dll'
             into 'natives/dlss/windows-x64'
+        }
+    }
+    def dlssRelArm64Dir = file("${projectDir}/natives/dlss_release/windows-arm64")
+    if (dlssRelArm64Dir.exists()) {
+        exclude 'natives/dlss/windows-arm64/*.dll'
+        from(dlssRelArm64Dir) {
+            include '*.dll'
+            into 'natives/dlss/windows-arm64'
         }
     }
     manifest {
@@ -554,14 +561,6 @@ tasks.named('jar', Jar).configure {
 // ==============================================================================
 // ZSTD22 SUPERCOMPRESSION — Direct Zstd JAR Packaging (No ZIP Intermediate)
 // ==============================================================================
-// The plugin is applied automatically via plugins {} block above.
-// Reads compiled classes and resources directly from build directories —
-// NO ZIP intermediate archive. Single-pass direct zstd compression.
-//
-// Format: [MZ] [JZSTD22] [Metadata] [Entry Table] [Compressed Data Blocks]
-// Compression: Zstd level 22 ultra mode (~70% ratio on 2.5 GB JAR)
-// ==============================================================================
-
 zstdJar {
     compressionLevel = 22
     superCompression = true
@@ -569,15 +568,7 @@ zstdJar {
     archiveFileName = "${mod_id}-${mod_version}"
 }
 
-// ==============================================================================
-// AUTO WORKERS — CPU Topology Detection (Applied via plugins {} block)
-// ==============================================================================
-// Automatically detects physical CPU cores and sets org.gradle.workers.max
-// Supports homogeneous (SMT/non-SMT) and hybrid (P-core/E-core) CPUs.
-// ==============================================================================
-
 // Ensure zstdJar runs after reobfJar completes (Forge reobfuscation)
-// This ensures we compress the final SRG-remapped classes, not dev MCP classes
 tasks.named('zstdJar', net.chiretallyn.gradle.zstd.ZstdJarTask).configure {
     mustRunAfter 'reobfJar'
     onlyIf { !project.hasProperty('noZstd') || project.property('noZstd').toString() != 'true' }
@@ -606,8 +597,13 @@ tasks.withType(org.gradle.api.tasks.bundling.Zip).configureEach {
 // ASSEMBLE DIST — Full Non-Incremental Multi-Platform Solid .jar.zst (-22 --ultra --long=31)
 // ==============================================================================
 def zstdDistTasks = []
+def prevZstdSliceTask = null
+def reobfArchiveFile = layout.buildDirectory.file("libs/${mod_id}-${mod_version}.jar")
+
 ALL_JZ_PLATFORMS.each { String plat ->
     String slug = plat.replace('-', '_')
+    final def prevTask = prevZstdSliceTask
+
     def jarSliceTask = tasks.register("jarDist_${slug}", Jar) {
         group = 'distribution'
         description = "Builds STORED SRG-remapped JAR sliced for ${plat}."
@@ -617,7 +613,7 @@ ALL_JZ_PLATFORMS.each { String plat ->
         duplicatesStrategy = DuplicatesStrategy.EXCLUDE
         destinationDirectory = layout.buildDirectory.dir('dist-staging')
         archiveFileName = "${mod_id}-${mod_version}-${plat}.jar"
-        from(zipTree(tasks.named('jar', Jar).flatMap { it.archiveFile })) {
+        from(zipTree(reobfArchiveFile)) {
             ALL_JZ_PLATFORMS.each { String other ->
                 if (other != plat) {
                     exclude "natives/*/${other}/**"
@@ -631,12 +627,16 @@ ALL_JZ_PLATFORMS.each { String plat ->
         group = 'distribution'
         description = "Packages ${plat} STORED SRG-remapped JAR into *.jar.zst using zstd -22 --ultra --long=31."
         dependsOn jarSliceTask
+        if (prevTask != null) {
+            mustRunAfter prevTask
+        }
         inputArchive.set(jarSliceTask.flatMap { it.archiveFile })
         outputArchive.set(layout.buildDirectory.file("distributions/${mod_id}-${mod_version}-${plat}.jar.zst"))
         compressionLevel.set(22)
         longWindowLog.set(31)
         workers.set(Runtime.getRuntime().availableProcessors())
     }
+    prevZstdSliceTask = zstdSliceTask
     zstdDistTasks.add(zstdSliceTask)
 }
 
@@ -668,11 +668,6 @@ publishing {
 // ==============================================================================
 // ONEJDK-25 AUTO INSTALLER — Downloads & Installs TBB-Optimized JDK 25
 // ==============================================================================
-// Before compiling Java code, checks if ONE_JDK_25_HOME is set.
-// If not, runs install-onejdk-25.ps1 to automatically download the latest
-// oneJDK-25 build from GitHub Actions, extract it to Program Files, and set
-// ONE_JDK_25_HOME and PATH environment variables.
-// This enables parallel javac parsing (ForkJoinPool) for 30-50% faster builds.
 tasks.register('installOneJDK25') {
     group = 'build'
     description = 'Installs oneJDK-25 (TBB-Optimized JDK 25) if not already installed.'
@@ -698,7 +693,6 @@ tasks.register('installOneJDK25') {
             throw new GradleException("oneJDK-25 installer script missing. Download from https://github.com/ahmetenesay/oneJDK-25")
         }
 
-        // Run PowerShell script
         def cmd = "powershell.exe -ExecutionPolicy Bypass -File \"${scriptFile.absolutePath}\""
         def process = cmd.execute()
         def processReader = new BufferedReader(new InputStreamReader(process.inputStream))
@@ -721,14 +715,10 @@ tasks.register('installOneJDK25') {
         println "[JingZero] Please restart your terminal/IDE to apply environment variables."
         println "[JingZero] Then run gradle build again."
 
-        // Stop here — environment variables need to be reloaded
         throw new StopActionException("oneJDK-25 installed. Restart terminal and run gradle build again.")
     }
 }
 
-// Make compileJava depend on installOneJDK25
-// The installer runs before compilation to ensure ONE_JDK_25_HOME is set.
-// If already installed, it skips quickly.
 def installTask = tasks.named('installOneJDK25')
 tasks.named('compileJava').configure {
     dependsOn installTask
@@ -740,10 +730,6 @@ tasks.named('compileTestJava').configure {
 // ==============================================================================
 // JAVA TOOLCHAIN — Java 25 Compilation (Gradle daemon runs on Java 22)
 // ==============================================================================
-// Gradle 8.10 Groovy runtime cannot load Java 25 class files (major version 69).
-// The Gradle daemon stays on Java 22 (set in gradle.properties), while Java code
-// is compiled using the Java 25 toolchain auto-provisioned by Gradle.
-// This ensures --enable-preview, --release 25, and FFM/Panama APIs work correctly.
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(25)
@@ -760,11 +746,96 @@ tasks.withType(JavaCompile).configureEach {
         outputs.upToDateWhen { false }
     }
     options.fork = true
-    options.forkOptions.memoryMaximumSize = '3g'
-    // Compiles against preview language and API semantics (FFM, Panama MemoryLayouts, Vector API)
-    // targeting the Java 25 virtual machine bytecode spec.
-    // --release is handled by the toolchain above; --enable-preview is still needed.
+    options.forkOptions.memoryMaximumSize = isDistBuild ? '5g' : '3g'
     options.compilerArgs.addAll(['--enable-preview', '--add-modules', 'jdk.incubator.vector'])
+}
+
+tasks.named('compileJava').configure {
+    doFirst {
+        def tsrgFile = file("${buildDir}/createMcpToSrg/output.tsrg")
+        def compatSrgFile = file("${buildDir}/createMcpToSrg/output_mixin.srg")
+
+        if (tsrgFile.isFile() && (!compatSrgFile.exists() || tsrgFile.lastModified() > compatSrgFile.lastModified())) {
+            def classMap = new HashMap<String, String>()
+            def lines = tsrgFile.readLines('UTF-8')
+
+            // 1. Geçiş: Sınıf eşlemelerini topla (metot imzalarını dönüştürmek için)
+            for (String raw : lines) {
+                if (raw.isEmpty() || raw.startsWith('\t') || raw.startsWith('tsrg2')) continue
+                def parts = raw.split(/\s+/)
+                if (parts.length >= 2) {
+                    classMap.put(parts[0], parts[1])
+                }
+            }
+
+            def remapDesc = { String desc ->
+                StringBuilder sb = new StringBuilder(desc.length() + 16)
+                int i = 0
+                while (i < desc.length()) {
+                    char c = desc.charAt(i)
+                    if (c == ('L' as char)) {
+                        int semi = desc.indexOf(';', i)
+                        if (semi > i) {
+                            String cls = desc.substring(i + 1, semi)
+                            sb.append('L').append(classMap.getOrDefault(cls, cls)).append(';')
+                            i = semi + 1
+                            continue
+                        }
+                    }
+                    sb.append(c)
+                    i++
+                }
+                return sb.toString()
+            }
+
+            // 2. Geçiş: Klasik CL: / FD: / MD: SRG çıktısını yaz
+            compatSrgFile.parentFile.mkdirs()
+            compatSrgFile.withWriter('UTF-8') { w ->
+                String curLeft = ''
+                String curRight = ''
+                for (String raw : lines) {
+                    if (raw.isEmpty() || raw.startsWith('tsrg2') || raw.startsWith('\t\t')) continue
+                    if (!raw.startsWith('\t')) {
+                        def parts = raw.split(/\s+/)
+                        if (parts.length >= 2) {
+                            curLeft = parts[0]
+                            curRight = parts[1]
+                            w.write("CL: ${curLeft} ${curRight}\n")
+                        }
+                    } else {
+                        def parts = raw.substring(1).split(/\s+/)
+                        if (parts.length >= 3 && parts[1].startsWith('(')) {
+                            String rightDesc = remapDesc(parts[1])
+                            w.write("MD: ${curLeft}/${parts[0]} ${parts[1]} ${curRight}/${parts[2]} ${rightDesc}\n")
+                        } else if (parts.length >= 2) {
+                            String rightField = (parts.length >= 3 && (parts[1].startsWith('L') || parts[1].startsWith('[') || parts[1].length() == 1))
+                                    ? parts[2] : parts[1]
+                            w.write("FD: ${curLeft}/${parts[0]} ${curRight}/${rightField}\n")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (compatSrgFile.isFile()) {
+            def newArgs = options.compilerArgs.collect { String arg ->
+                arg.startsWith('-AreobfSrgFile=') ? "-AreobfSrgFile=${compatSrgFile.absolutePath}".toString() : arg
+            }
+            options.compilerArgs.clear()
+            options.compilerArgs.addAll(newArgs)
+        }
+    }
+}
+
+tasks.named('compileJava', JavaCompile).configure {
+    dependsOn 'createMcpToSrg'
+    def refmapFile = layout.buildDirectory.file('resources/main/jing_zero.refmap.json').get().asFile
+    def srgFile = layout.buildDirectory.file('createMcpToSrg/output_mixin.srg').get().asFile
+    options.compilerArgs.addAll([
+            "-AreobfSrgFile=${srgFile.absolutePath}",
+            "-AoutRefMapFile=${refmapFile.absolutePath}",
+            "-AdefaultObfuscationEnv=searge"
+    ])
 }
 
 tasks.register('compileEarlyDisplay', JavaCompile) {
@@ -849,8 +920,10 @@ tasks.register('compileShaders') {
                 include '**/*.comp', '**/*.frag', '**/*.vert', '**/*.rgen', '**/*.rchit', '**/*.rmiss', '**/*.rahit', '**/*.mesh', '**/*.task', '**/*.geom', '**/*.tesc', '**/*.tese', '**/*.rint', '**/*.rcall'
                 exclude '**/unified/**', '**/compiled/**'
             }
-            def mainIncludeFiles = (file('src/main/resources/shaders/vulkan/main').listFiles()?.findAll { it.name.endsWith('.glsl') } ?: []) +
-                    (file('src/main/resources/shaders/vulkan/main/modules').listFiles()?.findAll { it.name.endsWith('.glsl') } ?: [])
+            def hwrtIncludeDir = file('src/main/resources/shaders/vulkan/dgpu/hwrt')
+            def mainIncludeFiles = (hwrtIncludeDir.listFiles()?.findAll { it.name.endsWith('.glsl') } ?: []) +
+                    (file('src/main/resources/shaders/vulkan/dgpu/hwrt/modules').listFiles()?.findAll { it.name.endsWith('.glsl') } ?: []) +
+                    (file('src/main/resources/shaders/vulkan/igpu').listFiles()?.findAll { it.name.endsWith('.glsl') } ?: [])
             rtAndCompTree.each { File shaderFile ->
                 String ext = shaderFile.name.substring(shaderFile.name.lastIndexOf('.') + 1).toLowerCase()
                 String baseName = shaderFile.name.substring(0, shaderFile.name.lastIndexOf('.'))
@@ -860,16 +933,15 @@ tasks.register('compileShaders') {
                 shaderJobs << [src: shaderFile, dst: spvTarget, baseName: baseName, stageExt: ext, stage: null, includes: includeFiles]
             }
 
-            def uiVert = file('src/main/resources/shaders/vulkan/main/basic_ui_vert.glsl')
+            def uiVert = file('src/main/resources/shaders/vulkan/dgpu/raster/basic_ui_vert.glsl')
             if (uiVert.exists()) {
                 shaderJobs << [src: uiVert, dst: new File(compiledSpvDir, 'basic_ui_vert.spv'), baseName: 'basic_ui_vert', stageExt: 'vert', stage: 'vert', includes: []]
             }
-            def uiFrag = file('src/main/resources/shaders/vulkan/main/basic_ui_frag.glsl')
+            def uiFrag = file('src/main/resources/shaders/vulkan/dgpu/raster/basic_ui_frag.glsl')
             if (uiFrag.exists()) {
                 shaderJobs << [src: uiFrag, dst: new File(compiledSpvDir, 'basic_ui_frag.spv'), baseName: 'basic_ui_frag', stageExt: 'frag', stage: 'frag', includes: []]
             }
 
-            // Group shaders by (directory, stageExt) to merge same-stage SPVs via glslangValidator + spirv-link
             def grouped = shaderJobs.groupBy { job ->
                 "${(job.src as File).parentFile.absolutePath}|${job.stageExt}"
             }
@@ -881,7 +953,6 @@ tasks.register('compileShaders') {
             grouped.each { groupKey, List groupJobs ->
                 groupJobs.sort { a, b -> (a.src as File).name <=> (b.src as File).name }
                 if (groupJobs.size() > 1 && new File(glslangExe.toString()).exists() && new File(spirvLinkExe.toString()).exists()) {
-                    // Merge all same-stage shaders into a single minimal stage_<ext>.spv with unique entry points ep_<baseName>
                     File parentDir = (groupJobs[0].src as File).parentFile
                     String stageExt = groupJobs[0].stageExt as String
                     File mergedDst = new File(compiledSpvDir, "stage_${stageExt}.spv")
@@ -908,6 +979,7 @@ tasks.register('compileShaders') {
                                     '--source-entrypoint', 'main',
                                     '-e', epName,
                                     "-I${src.parentFile.absolutePath}".toString(),
+                                    "-I${hwrtIncludeDir.absolutePath}".toString(),
                                     src.absolutePath.toString(),
                                     '-o', partialSpv.absolutePath.toString()
                             ]
@@ -952,7 +1024,6 @@ tasks.register('compileShaders') {
                     } else {
                         skippedCount += groupJobs.size()
                     }
-                    // Ensure redundant individual SPVs and legacy source-dir SPVs stay cleaned up
                     groupJobs.each { job ->
                         File redundantSpv = job.dst as File
                         if (redundantSpv.exists() && redundantSpv != mergedDst) {
@@ -968,7 +1039,6 @@ tasks.register('compileShaders') {
                         legacyMergedSpv.delete()
                     }
                 } else {
-                    // Single shader for this stage -> compile via glslc with live terminal output
                     groupJobs.each { job ->
                         File src = job.src as File
                         File dst = job.dst as File
@@ -987,6 +1057,7 @@ tasks.register('compileShaders') {
                             }
                             if (!job.includes.isEmpty()) {
                                 cmd << '-I' << src.parentFile.absolutePath.toString()
+                                cmd << '-I' << hwrtIncludeDir.absolutePath.toString()
                             }
                             cmd << '-c' << src.absolutePath.toString()
                             cmd << '-o' << dst.absolutePath.toString()
@@ -1100,6 +1171,14 @@ tasks.register('runTerrainPipelineTestSuite', JavaExec) {
     executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'net.chiretallyn.jing_zero.internal.vulkan.VulkanTerrainPipelineVerificationTest'
+    jvmArgs = ['-Xmx1G', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.register('runFoliage3DAndShaderLayoutTestSuite', JavaExec) {
+    dependsOn 'compileShaders', 'compileTestJava', 'processResources'
+    executable = 'C:/Program Files/Java/jdk-25/bin/java.exe'
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'net.chiretallyn.jing_zero.internal.terrain.Foliage3DMeshAndShaderLayoutTest'
     jvmArgs = ['-Xmx1G', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
 }
 
@@ -1509,7 +1588,6 @@ tasks.register('runClientNsys', Exec) {
         def rc = tasks.named('runClient').get()
         def runCfg = project.extensions.getByName('minecraft').runs.getByName('client')
 
-        // Resolve ForgeGradle RunConfig tokens ({minecraft_classpath_file}, {modules}, {assets_root}, {asset_index}, etc.)
         def tokenMap = new LinkedHashMap<String, String>()
         try {
             def rawTokens = (runCfg.tokens instanceof org.gradle.api.provider.Provider) ? runCfg.tokens.getOrElse([:]) : runCfg.tokens
@@ -1574,7 +1652,6 @@ tasks.register('runClientNsys', Exec) {
         }
 
         def javaArgs = []
-        // 1. ForgeGradle RunConfig properties (-D...) and jvmArgs
         if (runCfg.properties) {
             runCfg.properties.each { k, v ->
                 if (k != null && v != null) {
@@ -1585,7 +1662,6 @@ tasks.register('runClientNsys', Exec) {
         def cfgJvmArgs = (runCfg.jvmArgs ?: []).findAll { it != null }.collect { resolveTokens(it.toString()) }
         javaArgs.addAll(cfgJvmArgs)
 
-        // 2. Any extra system properties / jvmArgs on JavaExec itself (avoiding duplicates)
         def existingSet = new HashSet(javaArgs)
         (rc.allJvmArgs ?: []).findAll { it != null }.each { a ->
             String s = resolveTokens(a.toString())
@@ -1595,7 +1671,6 @@ tasks.register('runClientNsys', Exec) {
             }
         }
 
-        // 3. Classpath: ForgeGradle writes runClient_minecraftClasspath.txt during prepareRunClient
         boolean hasCp = javaArgs.any { it == '-cp' || it == '-classpath' || it == '--class-path' }
         if (!hasCp) {
             def cpEntries = new LinkedHashSet<String>()
@@ -1614,7 +1689,6 @@ tasks.register('runClientNsys', Exec) {
             }
         }
 
-        // 4. Main class & program args
         def mainCls = rc.mainClass?.orNull ?: runCfg.main ?: 'cpw.mods.bootstraplauncher.BootstrapLauncher'
         javaArgs.add(mainCls.toString())
 
@@ -1641,8 +1715,6 @@ tasks.register('runClientNsys', Exec) {
 
         boolean isWindows = System.getProperty('os.name', '').toLowerCase(Locale.ROOT).contains('win')
         if (isWindows) {
-            // Enable NVIDIA Nsight Systems implicit Vulkan layer so Panama FFM vulkan-1.dll calls
-            // and VK_EXT_debug_utils GPU pass markers show up directly on the GPU timeline!
             environment('ENABLE_VK_LAYER_NV_nsight_sys', '1')
             def vkLayerDir = file(nsysCandidates[0]).parentFile.toPath().resolve('vulkan-layers').toFile()
             if (vkLayerDir.isDirectory()) {
@@ -1653,8 +1725,6 @@ tasks.register('runClientNsys', Exec) {
                 environment('VK_LAYER_PATH', newLayerPath)
             }
         }
-        // On Windows, 'osrt' and 'vulkan-annotations' cause nsys launch to fail on JVM processes;
-        // use vulkan,nvtx + --vulkan-gpu-workload=individual for full Vulkan GPU + NVTX timeline correlation.
         String traceSpec = isWindows ? 'vulkan,nvtx' : 'vulkan,nvtx,osrt'
         commandLine([nsysCandidates[0], 'launch', '--session-new=jingzero',
                      "--trace=${traceSpec}", '--vulkan-gpu-workload=individual',
@@ -1670,4 +1740,10 @@ tasks.register('runBoostComboVerificationTestSuite', JavaExec) {
     classpath = sourceSets.test.runtimeClasspath
     mainClass = 'net.chiretallyn.jing_zero.internal.boost.BoostComboVerificationTest'
     jvmArgs = ['-Xmx1G', '-ea', '--enable-preview', '--add-modules', 'jdk.incubator.vector', '--enable-native-access=ALL-UNNAMED']
+}
+
+tasks.matching { it.name == 'reobfJar' }.configureEach { t ->
+    if (t.hasProperty('jvmArgs')) {
+        t.jvmArgs.add('-Xmx12G')
+    }
 }

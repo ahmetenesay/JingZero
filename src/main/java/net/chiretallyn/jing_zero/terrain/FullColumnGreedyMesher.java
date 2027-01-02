@@ -239,13 +239,37 @@ public final class FullColumnGreedyMesher {
             return 3;
         }
         if (st.getBlock() instanceof net.minecraft.world.level.block.HalfTransparentBlock
-                || st.is(Blocks.ICE) || st.is(Blocks.TINTED_GLASS)) {
+                || st.is(Blocks.ICE) || st.is(Blocks.TINTED_GLASS) || st.is(Blocks.DIAMOND_BLOCK)) {
             return 2;
         }
         if (st.isCollisionShapeFullBlock(level, pos) && st.canOcclude()) {
             return 1;
         }
         return 0;
+    }
+
+    private static String blockTextureKey(BlockState st) {
+        net.minecraft.resources.ResourceLocation id = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(st.getBlock());
+        return (id != null) ? id.getPath() : "";
+    }
+
+    private static void emitHollowLeafFaceToLayer(
+            Minecraft mc, BlockState st, Direction dir,
+            int lx, int ly, int lz,
+            VulkanPbrMaterialManager.ResolvedBlockFace resolved,
+            int tint, int light, LayerBuilder cutout) {
+        boolean is5Ch = has5ChArraySlice(resolved);
+        float[] suv = is5Ch ? FALLBACK_UNIT_UV4 : resolveVanillaAtlasSpriteUv4(mc, st, dir);
+        int slice = is5Ch ? resolved.faceSlice() : 0;
+        int phys = is5Ch ? resolved.sharedPhysicsSlice() : 0;
+        int leafFlags = resolved.pbrFlags()
+                | VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT
+                | VulkanPbrMaterialManager.PBR_FLAG_AAA_FOLIAGE_SSS;
+        Foliage3DMeshBuilder.emitHollowThickLeafFace(
+                blockTextureKey(st), dir, (float) lx, (float) ly, (float) lz, suv,
+                (x0, y0, z0, u0, v0, x1, y1, z1, u1, v1, x2, y2, z2, u2, v2, x3, y3, z3, u3, v3, nx, ny, nz) ->
+                        cutout.emitQuad(x0, y0, z0, u0, v0, x1, y1, z1, u1, v1, x2, y2, z2, u2, v2, x3, y3, z3, u3, v3,
+                                nx, ny, nz, tint, light, slice, phys, leafFlags));
     }
 
     private static boolean shouldEmitFace(byte selfKind, byte neighborKind) {
@@ -539,6 +563,11 @@ public final class FullColumnGreedyMesher {
                         int tint = resolveTintColor(mc, level, st, mPos, resolved);
                         int light = samplePackedLight(level, nPos);
                         int layer = k == 2 ? 2 : (k == 3 ? 3 : 1);
+                        if (k == 3) {
+                            // Hollow thick-walled 3D tree leaf shell (outer face + 2/16 inward cavity face + hole rims)
+                            emitHollowLeafFaceToLayer(mc, st, dir, lx, ly, lz, resolved, tint, light, cutout);
+                            continue;
+                        }
                         if (!has5ChArraySlice(resolved) && !resolved.isWater()) {
                             // Non-KTX2 vanilla block: emit 1x1 face with exact TextureAtlasSprite UVs (never stamp full atlas!)
                             float[] suv = resolveVanillaAtlasSpriteUv4(mc, st, dir);
@@ -647,6 +676,11 @@ public final class FullColumnGreedyMesher {
                             int tint = resolveTintColor(mc, level, st, mPos, resolved);
                             int light = samplePackedLight(level, nPos);
                             int layer = k == 2 ? 2 : (k == 3 ? 3 : 1);
+                            if (k == 3) {
+                                // Hollow thick-walled 3D tree leaf shell (Z axis)
+                                emitHollowLeafFaceToLayer(mc, st, dir, lx, ly, lz, resolved, tint, light, cutout);
+                                continue;
+                            }
                             if (!has5ChArraySlice(resolved) && !resolved.isWater()) {
                                 float[] suv = resolveVanillaAtlasSpriteUv4(mc, st, dir);
                                 float zPlaneSingle = (float) (lz + (isSouth ? 1 : 0));
@@ -759,6 +793,11 @@ public final class FullColumnGreedyMesher {
                             int tint = resolveTintColor(mc, level, st, mPos, resolved);
                             int light = samplePackedLight(level, nPos);
                             int layer = k == 2 ? 2 : (k == 3 ? 3 : 1);
+                            if (k == 3) {
+                                // Hollow thick-walled 3D tree leaf shell (X axis)
+                                emitHollowLeafFaceToLayer(mc, st, dir, lx, ly, lz, resolved, tint, light, cutout);
+                                continue;
+                            }
                             if (!has5ChArraySlice(resolved) && !resolved.isWater()) {
                                 float[] suv = resolveVanillaAtlasSpriteUv4(mc, st, dir);
                                 float xPlaneSingle = (float) (lx + (isEast ? 1 : 0));
@@ -905,14 +944,49 @@ public final class FullColumnGreedyMesher {
         float bz = pos.getZ() - minBlockZ;
         int light = samplePackedLight(level, pos);
 
-        // Cross-plant foliage (tall grass, ferns, flowers, saplings, cobwebs, sugar cane, crops) -> clean crossed X-quads
+        // Volumetric 3D foliage: 4-quad extruded crops (wheat/carrots/potatoes/beetroots/nether wart)
+        // and extruded cross plants (grass, ferns, flowers, saplings, sugar cane, bushes, seagrass, roots)
         net.minecraft.world.level.block.Block blk = st.getBlock();
+        if (blk instanceof net.minecraft.world.level.block.CropBlock
+                || blk instanceof net.minecraft.world.level.block.NetherWartBlock) {
+            var res = pbrMgr.resolveBlockStateFaceMaterial(st, Direction.NORTH);
+            int tint = resolveTintColor(mc, level, st, pos, res);
+            int cropFlags = res.pbrFlags()
+                    | VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT
+                    | VulkanPbrMaterialManager.PBR_FLAG_AAA_FOLIAGE_SSS;
+            boolean is5Ch = has5ChArraySlice(res);
+            float[] suv = is5Ch ? FALLBACK_UNIT_UV4 : resolveVanillaAtlasSpriteUv4(mc, st, Direction.NORTH);
+            int slice = is5Ch ? res.faceSlice() : 0;
+            int phys = is5Ch ? res.sharedPhysicsSlice() : 0;
+            Foliage3DMeshBuilder.emitThickCropQuads(
+                    blockTextureKey(st), bx, by, bz, suv,
+                    (x0, y0, z0, u0, v0, x1, y1, z1, u1, v1, x2, y2, z2, u2, v2, x3, y3, z3, u3, v3, nx, ny, nz) ->
+                            cutout.emitQuad(x0, y0, z0, u0, v0, x1, y1, z1, u1, v1, x2, y2, z2, u2, v2, x3, y3, z3, u3, v3,
+                                    nx, ny, nz, tint, light, slice, phys, cropFlags));
+            return;
+        }
         if (blk instanceof net.minecraft.world.level.block.BushBlock
-                || blk instanceof net.minecraft.world.level.block.WebBlock
                 || blk instanceof net.minecraft.world.level.block.SugarCaneBlock) {
             var res = pbrMgr.resolveBlockStateFaceMaterial(st, Direction.NORTH);
             int tint = resolveTintColor(mc, level, st, pos, res);
-            int crossFlags = res.pbrFlags() | VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT;
+            int crossFlags = res.pbrFlags()
+                    | VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT
+                    | VulkanPbrMaterialManager.PBR_FLAG_AAA_FOLIAGE_SSS;
+            boolean is5Ch = has5ChArraySlice(res);
+            float[] suv = is5Ch ? FALLBACK_UNIT_UV4 : resolveVanillaAtlasSpriteUv4(mc, st, Direction.NORTH);
+            int slice = is5Ch ? res.faceSlice() : 0;
+            int phys = is5Ch ? res.sharedPhysicsSlice() : 0;
+            Foliage3DMeshBuilder.emitThickCrossQuads(
+                    blockTextureKey(st), bx, by, bz, suv,
+                    (x0, y0, z0, u0, v0, x1, y1, z1, u1, v1, x2, y2, z2, u2, v2, x3, y3, z3, u3, v3, nx, ny, nz) ->
+                            cutout.emitQuad(x0, y0, z0, u0, v0, x1, y1, z1, u1, v1, x2, y2, z2, u2, v2, x3, y3, z3, u3, v3,
+                                    nx, ny, nz, tint, light, slice, phys, crossFlags));
+            return;
+        }
+        if (blk instanceof net.minecraft.world.level.block.WebBlock) {
+            var res = pbrMgr.resolveBlockStateFaceMaterial(st, Direction.NORTH);
+            int tint = resolveTintColor(mc, level, st, pos, res);
+            int webFlags = res.pbrFlags() | VulkanPbrMaterialManager.PBR_FLAG_ALPHA_CUTOUT;
             float[] suv = has5ChArraySlice(res) ? FALLBACK_UNIT_UV4 : resolveVanillaAtlasSpriteUv4(mc, st, Direction.NORTH);
             float h = 0.88f;
             float invSqrt2 = 0.70710677f;
@@ -920,12 +994,12 @@ public final class FullColumnGreedyMesher {
                     bx + 0.85f, by + h, bz + 0.85f, suv[2], suv[1],
                     bx + 0.85f, by, bz + 0.85f, suv[2], suv[3],
                     bx + 0.15f, by, bz + 0.15f, suv[0], suv[3],
-                    invSqrt2, 0f, -invSqrt2, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), crossFlags);
+                    invSqrt2, 0f, -invSqrt2, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), webFlags);
             cutout.emitQuad(bx + 0.85f, by + h, bz + 0.15f, suv[0], suv[1],
                     bx + 0.15f, by + h, bz + 0.85f, suv[2], suv[1],
                     bx + 0.15f, by, bz + 0.85f, suv[2], suv[3],
                     bx + 0.85f, by, bz + 0.15f, suv[0], suv[3],
-                    invSqrt2, 0f, invSqrt2, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), crossFlags);
+                    invSqrt2, 0f, invSqrt2, tint, light, res.faceSlice(), res.sharedPhysicsSlice(), webFlags);
             return;
         }
 
