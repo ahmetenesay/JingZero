@@ -42,6 +42,22 @@ bool evaluateDielectricRefractionStep(
     vec3 hitWaterCol = vec3(prd.waterColor);
     float hitSkyLight = float(prd.skyLight);
 
+    // Nether Portal dimensional curtain (transKind == 8u):
+    // subtle shimmering heat-warp refraction + violet spectral transmission, zero harsh glass mirror glare!
+    if (hitTransKind == 8u) {
+        vec3 warpOffset = (shadingN - geomN) * 0.14;
+        vec3 portalDir = normalize(sDir + warpOffset);
+        if (dot(portalDir, geomN) > -0.05) {
+            portalDir = sDir;
+        }
+        float seeThrough = clamp(1.0 - hitAlpha * 0.62, 0.22, 0.58);
+        vec3 portalTint = mix(vec3(0.54, 0.18, 0.85), vec3(0.82, 0.42, 1.00), 0.35);
+        sThroughput *= portalTint * seeThrough;
+        sOrigin = jzOffsetRay(hitWorldPos - geomN * 0.006, -geomN);
+        sDir = normalize(portalDir);
+        return true;
+    }
+
     bool isWaterEnter = (hitTransKind == 1u);
     bool isWaterExit = (hitTransKind == 3u);
     bool isGlassEnter = (hitTransKind == 2u);

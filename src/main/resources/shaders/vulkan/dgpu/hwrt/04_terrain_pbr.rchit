@@ -11,6 +11,7 @@
 #include "modules/hwrt_direct_ibl.glsl"
 #include "modules/hwrt_fluid_water.glsl"
 #include "modules/hwrt_enchant_glint.glsl"
+#include "modules/hwrt_nether_portal.glsl"
 
 hitAttributeEXT vec2 attribs;
 
@@ -65,6 +66,33 @@ void main() {
                 && !isEntityPart && gl_HitTEXT >= getAdaptiveRtCutoffDist());
 
     PbrMaterialSample mat = evaluate5ChannelPBR(surf16, rec, worldPos, V, gl_HitTEXT, isFastSecondaryBounce || useRasterShadeOnly);
+
+    // Nether Portal Cross-Pixel Optical-Flow + Catmull-Rom Bicubic + 3-Layer Parallax Dimensional Shader
+    // (evaluated for both primary rays AND secondary reflections/GI bounces so mirrors reflect the live swirling rift!)
+    if ((pbrFlags & PBR_FLAG_NETHER_PORTAL_MASK) == PBR_FLAG_NETHER_PORTAL_MASK && !isEntityPart) {
+        vec3 pAlbedo, pEmissive, pShadingN;
+        float pAlpha, pEmissiveMask;
+        evaluateNetherPortalShader(
+                worldPos, geomNormal, mat.worldTangent, mat.worldBitangent, V,
+                gl_HitTEXT, camera.camPos.w, isFastSecondaryBounce,
+                pAlbedo, pEmissive, pShadingN, pAlpha, pEmissiveMask);
+        prd.hitKind      = isFastSecondaryBounce ? 1u : 2u;
+        prd.transKind    = isFastSecondaryBounce ? 0u : 8u; // 8u = shimmering dimensional portal pass-through
+        prd.albedo       = toFp16Unit3(pAlbedo);
+        prd.roughness    = float16_t(0.08);
+        prd.metallic     = float16_t(0.0);
+        prd.normal       = toFp16Norm3(jzEnsureValidShadingNormal(geomNormal, pShadingN, V));
+        prd.geomNormal   = toFp16Norm3(geomNormal);
+        prd.ao           = float16_t(1.0);
+        prd.hitAlpha     = toFp16Unit(pAlpha);
+        prd.skyLight     = float16_t(1.0);
+        prd.blockLight   = float16_t(1.0);
+        prd.emissiveMask = toFp16Unit(pEmissiveMask);
+        prd.sunVisibility = float16_t(0.0);
+        prd.waterColor   = isFastSecondaryBounce ? toFp16Hdr(pEmissive * 0.55) : toFp16Norm3(mat.worldTangent);
+        prd.radiance     = toFp16Hdr(sanitizeHdrRadiance(pEmissive * vec3(prd.transmittanceTint)));
+        return;
+    }
 
     prd.transKind  = 0u;
     prd.hitAlpha   = toFp16Unit(mat.alpha);

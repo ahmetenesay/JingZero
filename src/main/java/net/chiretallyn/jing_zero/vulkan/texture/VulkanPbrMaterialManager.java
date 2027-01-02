@@ -1143,8 +1143,10 @@ public final class VulkanPbrMaterialManager {
                 || state.is(net.minecraft.world.level.block.Blocks.WATER);
         boolean isLava = state.getFluidState().is(net.minecraft.tags.FluidTags.LAVA)
                 || state.is(net.minecraft.world.level.block.Blocks.LAVA);
+        boolean isNetherPortal = state.is(net.minecraft.world.level.block.Blocks.NETHER_PORTAL);
         boolean isLeaves = state.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock;
         boolean isTranslucent = isWater
+                || isNetherPortal
                 || state.is(net.minecraft.world.level.block.Blocks.ICE)
                 || state.is(net.minecraft.world.level.block.Blocks.TINTED_GLASS)
                 || state.getBlock() instanceof net.minecraft.world.level.block.HalfTransparentBlock;
@@ -1153,6 +1155,10 @@ public final class VulkanPbrMaterialManager {
 
         if (isLava) {
             flags |= PBR_FLAG_LAVA | PBR_FLAG_EMISSIVE;
+        }
+        if (isNetherPortal) {
+            // Unique 16-bit flag signature for Nether Portal optical-flow dimensional shader (Lava is opaque)
+            flags |= PBR_FLAG_TRANSLUCENT | PBR_FLAG_LAVA | PBR_FLAG_EMISSIVE;
         }
         if (isTranslucent) {
             flags |= PBR_FLAG_TRANSLUCENT;

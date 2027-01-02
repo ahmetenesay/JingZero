@@ -32,6 +32,7 @@ layout (location = 1) rayPayloadEXT ShadowPayload shadowPrd;
 #include "modules/raygen_hybrid_gbuf.glsl"
 #include "modules/raygen_refraction.glsl"
 #include "modules/raygen_specular_restir.glsl"
+#include "modules/raygen_beacon_beam.glsl"
 
 // =============================================================================
 // Primary RayGen & Iterative Multi-Bounce Path Tracer Orchestrator
@@ -103,6 +104,7 @@ void main() {
     float primarySpecHitDist = 0.0;
     bool recordedHwrtZ = false;
     float hwrtDepthZ = 1.0;
+    float primaryOpaqueHitT = push.rayMaxDist;
 
     vec3 radianceAccum = vec3(0.0);
     vec3 rayOrigin = origin.xyz;
@@ -233,6 +235,7 @@ if (bounce == 0u && !recordedPrimaryGbuf) {
 
 if (s == 0u && bounce == 0u && !recordedHwrtZ && prd.hitKind == 1u) {
     recordedHwrtZ = true;
+    primaryOpaqueHitT = length(prd.worldPos - rayOrigin);
     if (prd.transKind == 12u) {
         primaryHitWasEntity = true;
     }
@@ -476,6 +479,7 @@ vec3 unjitRayDir = normalize(unjitDir.xyz);
 vec3 volShafts = evaluateVolumetricCelestialShafts(
     rayOrigin, unjitRayDir, primaryHitT, primarySkyLightOut, sunDirNorm, volJitter, camera.camPos.w);
 vec3 witherBeams = evaluateWitherVolumetricBeams(rayOrigin, unjitRayDir, primaryHitT, volJitter);
+vec3 beaconBeams = evaluateBeaconLaserWaveBeams(rayOrigin, unjitRayDir, primaryOpaqueHitT, volJitter, camera.camPos.w);
 vec4 vklSmokeFire = isOpenVklVolumeActive()
 ? evaluateOpenVklSmokeDustFire(rayOrigin, unjitRayDir, primaryHitT, sunDirNorm, volJitter, camera.camPos.w, 8)
 : vec4(0.0, 0.0, 0.0, 1.0);
@@ -484,7 +488,7 @@ vec3 weatherPrecip = evaluate3DPrecipitationAndLightning(
 vec3 explosionShockFlash = evaluateExplosionShockwaveAndFlash(rayOrigin, unjitRayDir, primaryHitT, volJitter);
 
 vec3 baseRadiance = (radianceAccum / float(dynSamples)) * vklSmokeFire.a + vklSmokeFire.rgb
-+ volShafts + witherBeams + weatherPrecip + explosionShockFlash;
++ volShafts + witherBeams + beaconBeams + weatherPrecip + explosionShockFlash;
 vec3 finalColor = baseRadiance * push.exposure;
 finalColor = (any(isnan(finalColor)) || any(isinf(finalColor))) ? vec3(0.0) : clamp(finalColor, vec3(0.0), vec3(64.0));
 
@@ -503,8 +507,9 @@ motion = (any(isnan(motion)) || any(isinf(motion))) ? vec2(0.0) : clamp(motion, 
 float motionMagPx = length(motion * size);
 float specLum = Luminance(primarySpecularAccum * push.exposure);
 float metallicPeakReact = smoothstep(0.45, 0.90, primaryMetallic) * smoothstep(1.2, 4.5, specLum);
+float beaconReactBoost = smoothstep(0.15, 1.6, Luminance(beaconBeams)) * 0.42;
 float reactiveScore = (primaryHitWasTranslucent ? 0.34 : 0.0)
-+ primaryEmissiveMask * 0.28 + metallicPeakReact * 0.26 + clamp(motionMagPx * 0.024, 0.0, 0.38);
++ primaryEmissiveMask * 0.28 + metallicPeakReact * 0.26 + beaconReactBoost + clamp(motionMagPx * 0.024, 0.0, 0.38);
 float reactiveMask = primaryHitWasEntity ? max(clamp(reactiveScore, 0.0, 0.92), 0.92) : clamp(reactiveScore, 0.0, 0.62);
 vec3 finalSpec = primarySpecularAccum * push.exposure;
 finalSpec = (any(isnan(finalSpec)) || any(isinf(finalSpec))) ? vec3(0.0) : clamp(finalSpec, vec3(0.0), vec3(64.0));

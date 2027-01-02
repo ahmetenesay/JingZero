@@ -427,7 +427,7 @@ public final class ShadercCompiler {
         return "/" + String.join("/", parts);
     }
 
-    private static String resolveGlslSourceForSpv(String spvPath) {
+    public static String resolveGlslSourceForSpv(String spvPath) {
         if (spvPath == null) return null;
         if (!spvPath.endsWith(".spv")) return spvPath;
         String base = spvPath.substring(0, spvPath.length() - 4);

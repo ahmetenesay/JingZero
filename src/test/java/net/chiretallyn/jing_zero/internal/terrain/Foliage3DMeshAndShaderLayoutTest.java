@@ -29,7 +29,7 @@ public class Foliage3DMeshAndShaderLayoutTest {
     private static int testsPassed = 0;
     private static int testsFailed = 0;
 
-    public static void main(String[] args) {
+    static void main(String[] args) {
         System.out.println("================================================================================");
         System.out.println("  JingZero 3D Foliage Geometry & Modular HWRT Shader Layout Verification Suite");
         System.out.println("================================================================================");
@@ -110,7 +110,7 @@ public class Foliage3DMeshAndShaderLayoutTest {
         boolean hasThickSlab = false;
         boolean hasSideWall = false;
         for (BlockElement el : elems) {
-            assertTrue(el.rotation != null && Math.abs(el.rotation.angle - 45.0f) < 0.01f, "Cross element must have 45deg Y rotation");
+            assertTrue(el.rotation != null && Math.abs(el.rotation.angle() - 45.0f) < 0.01f, "Cross element must have 45deg Y rotation");
             float dx = Math.abs(el.to.x - el.from.x);
             float dz = Math.abs(el.to.z - el.from.z);
             if (Math.abs(dx - Foliage3DMeshBuilder.CROSS_THICK_16) < 0.01f || Math.abs(dz - Foliage3DMeshBuilder.CROSS_THICK_16) < 0.01f) {
@@ -282,7 +282,8 @@ public class Foliage3DMeshAndShaderLayoutTest {
                     "pbr_geom_decode.glsl", "pbr_pom_relief.glsl", "pbr_material_sample.glsl",
                     "pbr_brdf_lighting.glsl", "pbr_weather_film.glsl", "rchit_fast_paths.glsl",
                     "raygen_hybrid_gbuf.glsl", "raygen_refraction.glsl", "raygen_specular_restir.glsl",
-                    "raygen_restir.glsl", "raygen_volumetrics.glsl"
+                    "raygen_restir.glsl", "raygen_volumetrics.glsl",
+                    "raygen_beacon_beam.glsl", "hwrt_nether_portal.glsl"
             };
             for (String m : requiredModules) {
                 Path mp = shadersRoot.resolve("dgpu/hwrt/modules").resolve(m);
@@ -325,6 +326,43 @@ public class Foliage3DMeshAndShaderLayoutTest {
                 }
             }
             assertTrue(spvCount >= 22, "Expected at least 22 compiled SPIR-V binaries, found " + spvCount);
+
+            // Verify clean KTX2 Nether Portal 8-layer asset + .mcmeta + UBO CameraData sync across HWRT/SWPT/iGPU
+            Path portalKtx2 = Path.of("src", "main", "resources", "assets", "jing_zero", "textures", "block", "nether_portal.ktx2");
+            Path portalKtx2Mcmeta = Path.of("src", "main", "resources", "assets", "jing_zero", "textures", "block", "nether_portal.ktx2.mcmeta");
+            Path vanillaPortalPng = Path.of("src", "main", "resources", "assets", "minecraft", "textures", "block", "nether_portal.png");
+            Path vanillaPortalMcmeta = Path.of("src", "main", "resources", "assets", "minecraft", "textures", "block", "nether_portal.png.mcmeta");
+            assertTrue(Files.isRegularFile(portalKtx2) && Files.size(portalKtx2) > 65536, "Missing clean nether_portal.ktx2");
+            byte[] ktxHdr = Files.readAllBytes(portalKtx2);
+            // KTX2 magic (0xAB,'K','T','X',' ','2','0',0xBB) + little-endian pixelWidth(20), pixelHeight(24), layerCount(32), levelCount(40)
+            assertTrue(ktxHdr[0] == (byte) 0xAB && ktxHdr[1] == 'K' && ktxHdr[2] == 'T' && ktxHdr[3] == 'X', "Invalid KTX2 magic in nether_portal.ktx2");
+            ByteBuffer kh = ByteBuffer.wrap(ktxHdr, 0, 80).order(ByteOrder.LITTLE_ENDIAN);
+            int pWidth = kh.getInt(20);
+            int pHeight = kh.getInt(24);
+            int pLayers = kh.getInt(32);
+            int pLevels = kh.getInt(40);
+            assertTrue(pWidth == 1024 && pHeight == 1024, "Expected 1024x1024 nether_portal.ktx2, got " + pWidth + "x" + pHeight);
+            assertTrue(pLayers == 8, "Expected 8 animation layers in nether_portal.ktx2, got " + pLayers);
+            assertTrue(pLevels >= 10, "Expected full mip pyramid in nether_portal.ktx2, got " + pLevels);
+            assertTrue(Files.isRegularFile(portalKtx2Mcmeta) && Files.readString(portalKtx2Mcmeta).contains("\"interpolate\": true"),
+                    "nether_portal.ktx2.mcmeta must enable interpolation");
+            assertTrue(Files.isRegularFile(vanillaPortalPng) && Files.isRegularFile(vanillaPortalMcmeta),
+                    "Vanilla minecraft:block/nether_portal.png + .mcmeta fallback must exist");
+            // Ensure messy original PNG name was removed
+            try (var blockFiles = Files.list(portalKtx2.getParent())) {
+                for (Path p : blockFiles.toList()) {
+                    assertTrue(!p.getFileName().toString().startsWith("Portal_animasyon"),
+                            "Messy raw portal PNG should be replaced by nether_portal.ktx2: " + p.getFileName());
+                }
+            }
+            // Verify CameraData beaconBeamPosHeight[8] UBO sync across HWRT, SWPT, and iGPU
+            String hwrtTypes = Files.readString(shadersRoot.resolve("dgpu/hwrt/modules/hwrt_core_types.glsl"));
+            String swptSrc = Files.readString(shadersRoot.resolve("dgpu/swpt/01_compute_pathtrace.comp"));
+            String igpuSrc = Files.readString(shadersRoot.resolve("igpu/igpu_common.glsl"));
+            assertTrue(hwrtTypes.contains("beaconBeamPosHeight[8]") && hwrtTypes.contains("netherPortalFrames"),
+                    "HWRT core types missing beaconBeamPosHeight[8] or netherPortalFrames");
+            assertTrue(swptSrc.contains("beaconBeamPosHeight[8]"), "SWPT CameraData UBO out of sync with beaconBeamPosHeight[8]");
+            assertTrue(igpuSrc.contains("beaconBeamPosHeight[8]"), "iGPU CameraData UBO out of sync with beaconBeamPosHeight[8]");
         } catch (Exception e) {
             throw new RuntimeException(e);
         }

@@ -22,5 +22,6 @@
 #include "modules/hwrt_fluid_water.glsl"
 #include "modules/hwrt_clouds_wmo.glsl"
 #include "modules/hwrt_enchant_glint.glsl"
+#include "modules/hwrt_nether_portal.glsl"
 
 #endif // JING_COMMON_HWRT_GLSL

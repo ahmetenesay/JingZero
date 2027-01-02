@@ -49,6 +49,8 @@ struct CameraData {
     vec4 vklFireLightColPow;
     vec4 dynLightPosRad[16];
     vec4 dynLightColPow[16];
+    vec4 beaconBeamPosHeight[8];
+    vec4 beaconBeamColorPower[8];
 };
 
 layout(binding = 0, set = 0) uniform accelerationStructureEXT topLevelAS;

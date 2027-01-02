@@ -59,6 +59,7 @@ vec3 jzLinearToSrgbApprox(vec3 c) {
 #define PBR_FLAG_DH_RASTER_SHADED 0x40000000u // Distant Horizons instance shaded via fast rasterization path (zero RT bounces/shadows)
 
 #define PBR_FLAGS_FULL_5CH (PBR_FLAG_HAS_5CH_ARRAY | PBR_FLAG_HAS_NORMAL | PBR_FLAG_HAS_AO | PBR_FLAG_HAS_RHGSBM)
+#define PBR_FLAG_NETHER_PORTAL_MASK (PBR_FLAG_TRANSLUCENT | PBR_FLAG_LAVA)
 
 // =============================================================================
 // PURE 16-BIT ALU MODEL / BLOCK / ENTITY GEOMETRY LAYER (OpTypeFloat 16)
@@ -296,6 +297,8 @@ struct CameraData {
     vec4 vklFireLightColPow;   // rgb = blackbody RGB color, w = HDR intensity [bytes 1168..1183]
     vec4 dynLightPosRad[16];   // xyz = nearest colored light block world pos, w = radius (<=0 inactive) [bytes 1184..1439]
     vec4 dynLightColPow[16];   // rgb = linear RGB emission tint, w = intensity power [bytes 1440..1695]
+    vec4 beaconBeamPosHeight[8];  // xyz = active beacon top-center world pos, w = beam height (<=0 inactive) [bytes 1696..1823]
+    vec4 beaconBeamColorPower[8]; // rgb = linear beam color (default #96dbff = 0.3050,0.7084,1.0), w = power [bytes 1824..1951]
 };
 
 layout(binding = 0, set = 0) uniform accelerationStructureEXT topLevelAS;
@@ -446,6 +449,8 @@ layout (binding = 25, set = 0, rgba16f) uniform image2D imgDlssDiffuseAlbedo;
 layout (binding = 26, set = 0, rgba16f) uniform image2D imgDlssSpecularAlbedo;
 layout (binding = 27, set = 0, rgba16f) uniform image2D imgDlssNormalRoughness;
 layout (binding = 28, set = 0, r32f)    uniform image2D imgDlssSpecHitDist;
+// Upscaled Multi-Frame Nether Portal 2D Array for Cross-Pixel Optical-Flow Interpolation (Set 0, Binding 29)
+layout (binding = 29, set = 0) uniform sampler2DArray netherPortalFrames;
 
 
 // -----------------------------------------------------------------------------
