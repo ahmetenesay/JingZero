@@ -2506,81 +2506,17 @@ public final class ShaderSystem {
             LOGGER.warn("[ShaderSystem] KTX2 Nether Portal load fallback ({}): {}", ktx2Path, t.getMessage());
         }
 
-        // 2. Fallback PNG strip / 1x1x8 deep-violet dummy so Binding 29 is always valid
-        final String[] candidatePaths = {
-                "/assets/minecraft/textures/block/nether_portal.png"
-        };
-        int frameSize = 1;
-        int frameCount = 8;
-        byte[] rgbaLayers = null;
-        String loadedFrom = "fallback-1x1x8";
-
-        for (String path : candidatePaths) {
-            try {
-                byte[] pngBytes = null;
-                try (InputStream in = getClass().getResourceAsStream(path)) {
-                    if (in != null) pngBytes = in.readAllBytes();
-                }
-                if (pngBytes == null) {
-                    pngBytes = ShadercCompiler.readDevWorkspaceFileBytes(path);
-                }
-                if (pngBytes == null || pngBytes.length < 64) continue;
-
-                java.awt.image.BufferedImage src = javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(pngBytes));
-                if (src == null || src.getWidth() < 16 || src.getHeight() < src.getWidth()) continue;
-
-                int rawW = src.getWidth();
-                int rawFrames = Math.max(1, Math.min(32, src.getHeight() / rawW));
-                int targetDim = Math.min(512, rawW);
-                rgbaLayers = new byte[rawFrames * targetDim * targetDim * 4];
-
-                java.awt.image.BufferedImage scaled = new java.awt.image.BufferedImage(
-                        targetDim, targetDim, java.awt.image.BufferedImage.TYPE_INT_ARGB);
-                java.awt.Graphics2D g2 = scaled.createGraphics();
-                g2.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION,
-                        java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC);
-                g2.setRenderingHint(java.awt.RenderingHints.KEY_RENDERING,
-                        java.awt.RenderingHints.VALUE_RENDER_QUALITY);
-                int[] rowBuf = new int[targetDim * targetDim];
-                for (int f = 0; f < rawFrames; f++) {
-                    g2.setComposite(java.awt.AlphaComposite.Src);
-                    g2.drawImage(src, 0, 0, targetDim, targetDim,
-                            0, f * rawW, rawW, (f + 1) * rawW, null);
-                    scaled.getRGB(0, 0, targetDim, targetDim, rowBuf, 0, targetDim);
-                    int baseOff = f * targetDim * targetDim * 4;
-                    for (int p = 0; p < rowBuf.length; p++) {
-                        int argb = rowBuf[p];
-                        int o = baseOff + (p << 2);
-                        rgbaLayers[o] = (byte) ((argb >> 16) & 0xFF);
-                        rgbaLayers[o + 1] = (byte) ((argb >> 8) & 0xFF);
-                        rgbaLayers[o + 2] = (byte) (argb & 0xFF);
-                        rgbaLayers[o + 3] = (byte) ((argb >> 24) & 0xFF);
-                    }
-                }
-                g2.dispose();
-                frameSize = targetDim;
-                frameCount = rawFrames;
-                loadedFrom = path;
-                break;
-            } catch (Throwable t) {
-                LOGGER.warn("[ShaderSystem] Portal strip decode skipped for '{}': {}", path, t.getMessage());
-            }
+        // 2. Zero-AWT pure-byte 1x1x8 deep-violet fallback so Binding 29 is always valid even if KTX2 is absent
+        final int uploadDim = 1;
+        final int uploadLayers = 8;
+        final String loadedFrom = "fallback-1x1x8";
+        byte[] rgbaLayers = new byte[uploadLayers * 4];
+        for (int f = 0; f < uploadLayers; f++) {
+            rgbaLayers[f * 4] = (byte) 142;
+            rgbaLayers[f * 4 + 1] = (byte) 38;
+            rgbaLayers[f * 4 + 2] = (byte) 224;
+            rgbaLayers[f * 4 + 3] = (byte) 215;
         }
-
-        if (rgbaLayers == null) {
-            frameSize = 1;
-            frameCount = 8;
-            rgbaLayers = new byte[frameCount * 4];
-            for (int f = 0; f < frameCount; f++) {
-                rgbaLayers[f * 4] = (byte) 142;
-                rgbaLayers[f * 4 + 1] = (byte) 38;
-                rgbaLayers[f * 4 + 2] = (byte) 224;
-                rgbaLayers[f * 4 + 3] = (byte) 215;
-            }
-        }
-
-        final int uploadDim = frameSize;
-        final int uploadLayers = frameCount;
         final long totalBytes = rgbaLayers.length;
         try (Arena arena = TbbArena.ofConfined()) {
             VulkanContext ctx = VulkanContext.getInstance();

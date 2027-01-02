@@ -736,20 +736,20 @@ public final class Foliage3DMeshBuilder {
         final float diagSpan = 0.70f * 1.41421356f; // ~0.99m diagonal width across [0.15..0.85]
         final float height = 0.96f;
 
-        // Plane 1: origin (bx+0.15, by, bz+0.15), U-axis = (+invSqrt2, 0, +invSqrt2), V-axis = (0, 1, 0), N = (+invSqrt2, 0, -invSqrt2)
+        // Plane 1: origin (bx+0.15, by, bz+0.15), U-axis = (+invSqrt2, 0, +invSqrt2), V-axis = (0, 1, 0), N = U x V = (-invSqrt2, 0, +invSqrt2)
         emitExtrudedOrientedSlab(mesh, suv, out,
                 bx + 0.15f, by, bz + 0.15f,
                 invSqrt2 * diagSpan, 0f, invSqrt2 * diagSpan,
                 0f, height, 0f,
-                invSqrt2, 0f, -invSqrt2,
+                -invSqrt2, 0f, invSqrt2,
                 -halfThick, halfThick, true);
 
-        // Plane 2: origin (bx+0.85, by, bz+0.15), U-axis = (-invSqrt2, 0, +invSqrt2), V-axis = (0, 1, 0), N = (+invSqrt2, 0, +invSqrt2)
+        // Plane 2: origin (bx+0.85, by, bz+0.15), U-axis = (-invSqrt2, 0, +invSqrt2), V-axis = (0, 1, 0), N = U x V = (-invSqrt2, 0, -invSqrt2)
         emitExtrudedOrientedSlab(mesh, suv, out,
                 bx + 0.85f, by, bz + 0.15f,
                 -invSqrt2 * diagSpan, 0f, invSqrt2 * diagSpan,
                 0f, height, 0f,
-                invSqrt2, 0f, invSqrt2,
+                -invSqrt2, 0f, -invSqrt2,
                 -halfThick, halfThick, true);
     }
 
