@@ -156,12 +156,12 @@ void main() {
     }
 
     prd.radiance = toFp16Hdr(finalSky);
-    prd.hitT = 10000.0;
+    prd.hitT = 98304.0;
     prd.normal = toFp16Norm3(-rayDir);
     prd.roughness = float16_t(1.0);
     prd.albedo = f16vec3(0.0);
     prd.metallic = float16_t(0.0);
-    prd.worldPos = gl_WorldRayOriginEXT + rayDir * 10000.0;
+    prd.worldPos = gl_WorldRayOriginEXT + rayDir * 98304.0;
     prd.hitKind = 0u; // Miss
     prd.skyLight = float16_t(1.0);
     prd.sunVisibility = float16_t(1.0);

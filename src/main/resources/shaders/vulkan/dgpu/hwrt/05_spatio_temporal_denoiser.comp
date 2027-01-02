@@ -400,7 +400,7 @@ void runATrousPass(ivec2 pixel, ivec2 size) {
     vec4 centerND = imageLoad(inNormalDepth, pixel);
     f16vec3 centerNorm16 = f16vec3(centerND.xyz);
     float centerDepth = centerND.w;
-    bool centerIsSkyOrInf = !isValidNormal16(centerNorm16) || centerDepth >= 16384.0;
+    bool centerIsSkyOrInf = !isValidNormal16(centerNorm16) || centerDepth >= 98304.0;
 
     if (subgroupAll(centerIsSkyOrInf)) {
         imageStore(outDenoisedRadiance, pixel, vec4(centerColor, 0.0));

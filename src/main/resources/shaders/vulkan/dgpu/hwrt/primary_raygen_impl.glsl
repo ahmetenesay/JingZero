@@ -534,5 +534,5 @@ vec4 dlssNormRough = dlssIsSky ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(dlssSafeN, dlss
 imageStore(imgDlssDiffuseAlbedo, pixel, vec4(dlssDiffAlb, 1.0));
 imageStore(imgDlssSpecularAlbedo, pixel, vec4(dlssSpecAlb, 1.0));
 imageStore(imgDlssNormalRoughness, pixel, dlssNormRough);
-imageStore(imgDlssSpecHitDist, pixel, vec4(dlssIsSky ? 0.0 : clamp(primarySpecHitDist, 0.0, 16384.0), 0.0, 0.0, 0.0));
+imageStore(imgDlssSpecHitDist, pixel, vec4(dlssIsSky ? 0.0 : clamp(primarySpecHitDist, 0.0, 98304.0), 0.0, 0.0, 0.0));
 }

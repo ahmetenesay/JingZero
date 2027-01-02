@@ -228,7 +228,7 @@ vec3 evaluateBeaconLaserWaveBeams(
     }
 
     // Soft HDR knee keeps #96dbff color saturation rich even at blinding plasma core luminance
-    float lum = Luminance(totalGlow);
+    float lum = dot(totalGlow, LUMA_WEIGHTS);
     if (lum > 36.0) {
         totalGlow *= (36.0 / lum);
     }

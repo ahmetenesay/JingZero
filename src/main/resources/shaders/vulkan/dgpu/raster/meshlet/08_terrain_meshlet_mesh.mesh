@@ -119,13 +119,14 @@ void main() {
         vec3 localPos = shiftedPos + windOff;
         vec3 prevLocalPos = shiftedPos + prevWindOff;
         vec4 currClip = push.viewProj * vec4(localPos, 1.0);
-        // Exact Vulkan [0,1] extended-far projective depth (near = 0.05m, far = 16384.0m) shared by BOTH
-        // standard chunks and Distant Horizons meshlets so DH renders out to 16km with zero far-plane clipping
+        // Exact Vulkan [0,1] extended-far projective depth (near = 0.05m, far = 98304.0m) shared by BOTH
+        // standard chunks and Distant Horizons meshlets so DH renders out to 65,535m (+ diagonal) with zero far-plane clipping
         // and clean monotonic D32F depth ordering behind standard terrain!
-        currClip.z = currClip.w * 1.00000305176 - 0.05000015259;
+        currClip.z = currClip.w * 1.00000050863 - 0.05000002543;
         if (isDhMeshlet) {
-            // Tiny backward depth bias so real loaded Minecraft chunks ALWAYS win D32F depth without clipping distant DH
-            currClip.z += currClip.w * 0.0000018;
+            // Tiny backward depth bias (clamped strictly inside [0,1]) so real loaded chunks ALWAYS win D32F depth
+            // without clipping distant DH geometry out at 65,535m!
+            currClip.z = min(currClip.z + currClip.w * 0.00000018, currClip.w * 0.99999994);
         }
         vec4 prevClip = scene.prevViewProj * vec4(prevLocalPos + scene.prevCamDelta.xyz, 1.0);
         gl_MeshVerticesEXT[i].gl_Position = currClip;

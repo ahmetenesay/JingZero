@@ -249,10 +249,20 @@ public class Foliage3DMeshAndShaderLayoutTest {
         assertTrue(VulkanPbrMaterialManager.isBotanicalFoliageKey("carrots_stage3"), "carrots_stage3 must be botanical foliage");
 
         assertTrue(!VulkanPbrMaterialManager.isBotanicalFoliageKey("grass_block"), "grass_block (solid soil) must NOT be translucent foliage");
+        assertTrue(!VulkanPbrMaterialManager.isBotanicalFoliageKey("moss_block"), "moss_block (solid cube) must NOT be translucent foliage");
+        assertTrue(!VulkanPbrMaterialManager.isBotanicalFoliageKey("mossy_cobblestone"), "mossy_cobblestone must NOT be translucent foliage");
+        assertTrue(!VulkanPbrMaterialManager.isBotanicalFoliageKey("bamboo_planks"), "bamboo_planks must NOT be translucent foliage");
+        assertTrue(!VulkanPbrMaterialManager.isBotanicalFoliageKey("bamboo_block"), "bamboo_block must NOT be translucent foliage");
+        assertTrue(!VulkanPbrMaterialManager.isBotanicalFoliageKey("crimson_stem"), "crimson_stem (solid log) must NOT be translucent foliage");
+        assertTrue(!VulkanPbrMaterialManager.isBotanicalFoliageKey("mushroom_block"), "mushroom_block (solid cube) must NOT be translucent foliage");
+        assertTrue(!VulkanPbrMaterialManager.isBotanicalFoliageKey("muddy_mangrove_roots"), "muddy_mangrove_roots must NOT be translucent foliage");
         assertTrue(!VulkanPbrMaterialManager.isBotanicalFoliageKey("cobweb"), "cobweb must NOT be botanical foliage");
         assertTrue(!VulkanPbrMaterialManager.isBotanicalFoliageKey("stone"), "stone must NOT be botanical foliage");
         assertTrue(!VulkanPbrMaterialManager.isBotanicalFoliageKey("diamond_ore"), "diamond_ore must NOT be botanical foliage");
         assertTrue(!VulkanPbrMaterialManager.isBotanicalFoliageKey("purple_stained_glass"), "stained glass must NOT be botanical foliage");
+        assertTrue(VulkanPbrMaterialManager.isBotanicalFoliageKey("moss_carpet"), "moss_carpet must be botanical foliage");
+        assertTrue(VulkanPbrMaterialManager.isBotanicalFoliageKey("bamboo_stalk"), "bamboo_stalk must be botanical foliage");
+        assertTrue(VulkanPbrMaterialManager.isBotanicalFoliageKey("pumpkin_stem"), "pumpkin_stem must be botanical foliage");
     }
 
     private static void testShaderFolderArchitectureAndSpv() {
@@ -363,6 +373,38 @@ public class Foliage3DMeshAndShaderLayoutTest {
                     "HWRT core types missing beaconBeamPosHeight[8] or netherPortalFrames");
             assertTrue(swptSrc.contains("beaconBeamPosHeight[8]"), "SWPT CameraData UBO out of sync with beaconBeamPosHeight[8]");
             assertTrue(igpuSrc.contains("beaconBeamPosHeight[8]"), "iGPU CameraData UBO out of sync with beaconBeamPosHeight[8]");
+
+            // Verify critical regression fixes discovered during review:
+            // 1. PBR_FLAG_CLEARCOAT (Diamond Block) MUST be checked BEFORE PBR_FLAG_TRANSLUCENT in rchit & rahit
+            String rchitSrc = Files.readString(shadersRoot.resolve("dgpu/hwrt/04_terrain_pbr.rchit"));
+            String rahitSrc = Files.readString(shadersRoot.resolve("dgpu/hwrt/07_shadow_alpha.rahit"));
+            assertTrue(rchitSrc.indexOf("PBR_FLAG_CLEARCOAT) != 0u") < rchitSrc.indexOf("else if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u)"),
+                    "04_terrain_pbr.rchit must check PBR_FLAG_CLEARCOAT before PBR_FLAG_TRANSLUCENT");
+            assertTrue(rahitSrc.indexOf("PBR_FLAG_CLEARCOAT) != 0u") < rahitSrc.indexOf("else if ((effFlags & PBR_FLAG_TRANSLUCENT) != 0u)"),
+                    "07_shadow_alpha.rahit must check PBR_FLAG_CLEARCOAT before PBR_FLAG_TRANSLUCENT");
+
+            // 2. Hardware shadow map frag must discard optical crystals (32768u)
+            String shFragSrc = Files.readString(shadersRoot.resolve("dgpu/raster/meshlet_shadow/09_terrain_meshlet_shadow.frag"));
+            assertTrue(shFragSrc.contains("32768u"), "09_terrain_meshlet_shadow.frag must discard PBR_FLAG_CLEARCOAT (32768u) diamond blocks");
+
+            // 3. No (x+y)%3 RGB stripe checkerboard in diamond Cauchy dispersion
+            String refrSrc = Files.readString(shadersRoot.resolve("dgpu/hwrt/modules/raygen_refraction.glsl"));
+            assertTrue(!refrSrc.contains("% 3u"), "raygen_refraction.glsl must use blue noise rather than modulo-3 RGB stripe pattern");
+
+            // 4. DH 65,535m far-plane depth/cull constants synced to 98304.0m
+            String meshSrc = Files.readString(shadersRoot.resolve("dgpu/raster/meshlet/08_terrain_meshlet_mesh.mesh"));
+            String taskSrc = Files.readString(shadersRoot.resolve("dgpu/raster/meshlet/08_terrain_meshlet_task.task"));
+            String denSrc = Files.readString(shadersRoot.resolve("dgpu/hwrt/05_spatio_temporal_denoiser.comp"));
+            String rgImplSrc = Files.readString(shadersRoot.resolve("dgpu/hwrt/primary_raygen_impl.glsl"));
+            assertTrue(meshSrc.contains("1.00000050863") && taskSrc.contains("1.00000050863"),
+                    "Meshlet task/mesh shaders must use far=98304.0m extended-far depth projection");
+            assertTrue(denSrc.contains("98304.0") && rgImplSrc.contains("98304.0"),
+                    "Denoiser sky cutoff & DLSS spec hit dist clamp must be raised to 98304.0m");
+
+            // 5. EvaluateSkyboxIBL must NOT double-apply Fresnel via kS on FssEss
+            String iblSrc = Files.readString(shadersRoot.resolve("dgpu/hwrt/modules/hwrt_direct_ibl.glsl"));
+            assertTrue(iblSrc.contains("vec3 FssEss = F0 * dfg.x + vec3(dfg.y);"),
+                    "hwrt_direct_ibl.glsl must apply F0 (not Fresnel-warped kS) to DFG LUT");
         } catch (Exception e) {
             throw new RuntimeException(e);
         }

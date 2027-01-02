@@ -89,12 +89,12 @@ bool isMeshletVisible(MeshletDesc d) {
                 // Negative Vulkan viewport height maps OpenGL +Y clip up -> screen uv.y = 0 (top)
                 vec2 uv = vec2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
                 // Conservative closest depth of bounding sphere toward camera using the EXACT SAME extended-far
-                // D32F projection formula as 08_terrain_meshlet_mesh.mesh (near=0.05m, far=16384.0m)!
+                // D32F projection formula as 08_terrain_meshlet_mesh.mesh (near=0.05m, far=98304.0m)!
                 // Previously using vanilla nearClip.z/nearClip.w mismatched Hi-Z depth and culled triangles in pits/hollows!
                 vec3 nearPt = prevRelCenter - normalize(prevRelCenter) * radius;
                 vec4 nearClip = scene.prevViewProj * vec4(nearPt, 1.0);
                 if (nearClip.w > 0.05) {
-                    float nearZ = nearClip.w * 1.00000305176 - 0.05000015259;
+                    float nearZ = nearClip.w * 1.00000050863 - 0.05000002543;
                     float minDepth = clamp(nearZ / nearClip.w, 0.0, 1.0);
                     float projRadiusPx = (radius / max(prevClip.w, 0.25)) * max(scene.mipAdaptiveParams.x, scene.mipAdaptiveParams.y);
                     float mip = clamp(ceil(log2(max(1.0, projRadiusPx))), 0.0, max(0.0, scene.dimFlags.z));
