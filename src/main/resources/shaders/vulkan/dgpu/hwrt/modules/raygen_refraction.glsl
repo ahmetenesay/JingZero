@@ -42,6 +42,12 @@ bool evaluateDielectricRefractionStep(
     vec3 hitWaterCol = vec3(prd.waterColor);
     float hitSkyLight = float(prd.skyLight);
 
+    // Nether Portal back-face exit (transKind == 9u): step cleanly through without double emission or darkening
+    if (hitTransKind == 9u) {
+        sOrigin = jzOffsetRay(hitWorldPos - geomN * 0.005, -geomN);
+        return true;
+    }
+
     // Nether Portal dimensional curtain (transKind == 8u):
     // subtle shimmering heat-warp refraction + violet spectral transmission, zero harsh glass mirror glare!
     if (hitTransKind == 8u) {
@@ -76,19 +82,21 @@ bool evaluateDielectricRefractionStep(
     float frameOpacity = (isGlassEnter && !isColoredGlass && !isAchromaticGlass) ? smoothstep(0.78, 0.96, hitAlpha) : 0.0;
 
     // Diamond Cauchy RGB chromatic dispersion across R(2.407), G(2.417), B(2.451)
+    // Uses spatiotemporal blue noise (ZERO diagonal (x+y)%3 RGB stripe checkerboard!) with exact unit-mean weights
+    // applied ONCE on diamond entry (never re-multiplied on TIR/exit -> zero 4.4x energy gain!).
     vec3 diamondDispFilter = vec3(1.0);
     float activeDiamondIor = diamondIor;
     if (isAnyDiamond) {
-        uint dispChan = (uint(pixel.x) + uint(pixel.y) + s + frameIdx) % 3u;
-        if (dispChan == 0u) {
+        float uDisp = SpatiotemporalBlueNoise(uvec2(pixel), frameIdx + s * 17u + 5u);
+        if (uDisp < 0.333333) {
             activeDiamondIor = 2.407;
-            diamondDispFilter = vec3(1.28, 0.85, 0.85);
-        } else if (dispChan == 1u) {
+            diamondDispFilter = vec3(1.36, 0.82, 0.82);
+        } else if (uDisp < 0.666667) {
             activeDiamondIor = 2.417;
-            diamondDispFilter = vec3(0.85, 1.28, 0.85);
+            diamondDispFilter = vec3(0.82, 1.36, 0.82);
         } else {
             activeDiamondIor = 2.451;
-            diamondDispFilter = vec3(0.85, 0.88, 1.32);
+            diamondDispFilter = vec3(0.82, 0.82, 1.36);
         }
     }
 
@@ -153,26 +161,32 @@ bool evaluateDielectricRefractionStep(
                 reflRad, hitWorldPos, reflDir, prd.hitT, push.rayMaxDist,
                 sunDirNorm, float(prd.skyLight));
         }
-        if (!isWaterExit && isOpenVklVolumeActive()) {
-            float rDist = min((prd.hitKind != 0u) ? prd.hitT : push.rayMaxDist, 64.0);
-            vec4 rVol = evaluateOpenVklSmokeDustFire(
-                hitWorldPos + geomN * 0.02, reflDir, rDist, sunDirNorm,
-                SpatiotemporalBlueNoise(uvec2(pixel), frameIdx + 13u), camera.camPos.w, 4);
-            reflRad = reflRad * rVol.a + rVol.rgb;
+        if (!isWaterExit) {
+            float rDist = (prd.hitKind != 0u) ? prd.hitT : push.rayMaxDist;
+            if (isOpenVklVolumeActive()) {
+                vec4 rVol = evaluateOpenVklSmokeDustFire(
+                    hitWorldPos + geomN * 0.02, reflDir, min(rDist, 64.0), sunDirNorm,
+                    SpatiotemporalBlueNoise(uvec2(pixel), frameIdx + 13u), camera.camPos.w, 4);
+                reflRad = reflRad * rVol.a + rVol.rgb;
+            }
+            // Reflect active #96dbff Beacon sky-laser beams in water, glass & diamond surfaces!
+            reflRad += evaluateBeaconLaserReflection(hitWorldPos + geomN * 0.02, reflDir, rDist, camera.camPos.w);
         }
         float rLum = Luminance(reflRad);
         if (rLum > 56.0) {
             reflRad *= (56.0 / rLum);
         }
         vec3 reflTint = isColoredGlass ? mix(vec3(1.0), glassHue, 0.28)
-        : (isAnyDiamond ? mix(vec3(0.86, 0.97, 1.0), diamondDispFilter, 0.35)
+        : (isAnyDiamond ? mix(vec3(0.86, 0.97, 1.0), diamondDispFilter, 0.28)
         : (isAchromaticGlass ? mix(vec3(0.85), clamp(hitAlbedo, vec3(0.25), vec3(1.0)), 0.35) : vec3(1.0)));
         sampleRad += sThroughput * fresnelS * reflTint * reflRad;
     }
 
     // True Total Internal Reflection (TIR): bounce internally inside glass/diamond/water
+    // NOTE: On grazing entry (tracedFrontRefl && !isDiamondExit && !isGlassExit && !isWaterExit), reflection was
+    // ALREADY traced above — stop cleanly to avoid double-counting grazing Fresnel reflections (200% edge flash!).
     if (totalInternalRefl || fresnelS >= 0.995) {
-        if (tracedFrontRefl && !isAnyDiamond && !isGlassExit) {
+        if (tracedFrontRefl && !isDiamondExit && !isGlassExit && !isWaterExit) {
             return false;
         }
         vec3 tirDir = reflect(sDir, microN);
@@ -180,7 +194,7 @@ bool evaluateDielectricRefractionStep(
             tirDir = reflect(sDir, geomN);
         }
         vec3 tirTint = isColoredGlass ? mix(vec3(1.0), glassHue, 0.16)
-        : (isAnyDiamond ? mix(vec3(0.88, 0.98, 1.0), diamondDispFilter, 0.35) : vec3(0.97));
+        : (isAnyDiamond ? vec3(0.92, 0.98, 1.0) : vec3(0.97));
         sThroughput *= tirTint;
         sOrigin = jzOffsetRay(hitWorldPos + geomN * 0.005, geomN);
         sDir = normalize(tirDir);
@@ -204,7 +218,8 @@ bool evaluateDielectricRefractionStep(
         sThroughput *= diamondTrans * diamondDispFilter * (1.0 - fresnelS);
     } else if (isDiamondExit) {
         diamondMediumActive = false;
-        sThroughput *= diamondDispFilter * (1.0 - fresnelS);
+        // Dispersion filter was already applied once on entry (prevents compounding >4x energy gain!)
+        sThroughput *= (1.0 - fresnelS);
     } else if (isGlassEnter) {
         glassMediumActive = true;
         if (isColoredGlass) {

@@ -152,10 +152,26 @@ public final class Foliage3DMeshBuilder {
     }
 
     private static Ktx2TextureLoader.AlphaMaskGrid loadBlockKtx2Mask(String cleanName, int targetMip, int alphaThreshold) {
-        String[] candidates = {
-                "assets/jing_zero/textures/block/" + cleanName + "/" + cleanName + "_diffuseOriginal.ktx2",
-                "assets/jing_zero/textures/block/" + cleanName + "/" + cleanName + "_diffuse.ktx2"
-        };
+        List<String> candidates = new ArrayList<>(6);
+        candidates.add("assets/jing_zero/textures/block/" + cleanName + "/" + cleanName + "_diffuseOriginal.ktx2");
+        candidates.add("assets/jing_zero/textures/block/" + cleanName + "/" + cleanName + "_diffuse.ktx2");
+        // Handle grouped double-plant / crop folders (e.g. tall_grass/tall_grass_bottom_diffuseOriginal.ktx2)
+        String parentFolder = null;
+        if (cleanName.endsWith("_top")) {
+            parentFolder = cleanName.substring(0, cleanName.length() - "_top".length());
+        } else if (cleanName.endsWith("_bottom")) {
+            parentFolder = cleanName.substring(0, cleanName.length() - "_bottom".length());
+        } else {
+            int stageIdx = cleanName.lastIndexOf("_stage");
+            if (stageIdx > 0) {
+                parentFolder = cleanName.substring(0, stageIdx);
+            }
+        }
+        if (parentFolder != null && !parentFolder.isEmpty()) {
+            candidates.add("assets/jing_zero/textures/block/" + parentFolder + "/" + cleanName + "_diffuseOriginal.ktx2");
+            candidates.add("assets/jing_zero/textures/block/" + parentFolder + "/" + cleanName + "_diffuse.ktx2");
+            candidates.add("assets/jing_zero/textures/block/" + parentFolder + "/" + parentFolder + "_diffuseOriginal.ktx2");
+        }
         for (String rel : candidates) {
             byte[] bytes = readResourceBytes(rel);
             if (bytes != null) {
@@ -454,7 +470,9 @@ public final class Foliage3DMeshBuilder {
             out.add(new BlockElement(new Vector3f(xMin, fyBot, fz0), new Vector3f(xMax, fyTop, fz1), fb, rot, shade));
         }
 
-        // Extruded horizontal boundary walls (UP / DOWN)
+        // Extruded horizontal boundary walls (UP / DOWN):
+        // FaceBakery maps U->X (thin thickness) and V->Z (long leaf span), so rotate UV 90(UP)/270(DOWN)
+        // to map u0..u1 cleanly along Z and constant vMid across X!
         for (int[] hs : mesh.hSpans) {
             Direction dir = (hs[0] > 0) ? Direction.UP : Direction.DOWN;
             float fz0 = zMin + (hs[1] / (float) mesh.gw) * zSpan;
@@ -467,9 +485,10 @@ public final class Foliage3DMeshBuilder {
             float u1 = hs[2] * cellU - insetU;
             if (u1 < u0) u0 = u1 = 0.5f * (hs[1] + hs[2]) * cellU;
             float vMid = (gy + 0.5f) * cellV;
+            int uvRot = (dir == Direction.UP) ? 90 : 270;
 
             Map<Direction, BlockElementFace> f = Maps.newHashMap();
-            f.put(dir, new BlockElementFace(null, tintIndex, texRef, new BlockFaceUV(new float[]{u0, vMid, u1, vMid}, 0)));
+            f.put(dir, new BlockElementFace(null, tintIndex, texRef, new BlockFaceUV(new float[]{u0, vMid, u1, vMid}, uvRot)));
             out.add(new BlockElement(new Vector3f(xMin, fy, fz0), new Vector3f(xMax, fy, fz1), f, rot, shade));
         }
 
@@ -562,9 +581,11 @@ public final class Foliage3DMeshBuilder {
             float v0 = z0 + insetV;
             float v1 = z1 - insetV;
             if (v1 < v0) v0 = v1 = 0.5f * (z0 + z1);
+            // FaceBakery maps U->Z and V->Y on EAST/WEST; rotate 90(EAST)/270(WEST) so v0..v1 runs along Z and uMid is constant along Y!
+            int uvRot = isEastEdge ? 90 : 270;
 
             Map<Direction, BlockElementFace> f = Maps.newHashMap();
-            f.put(rimDir, new BlockElementFace(null, tintIndex, texRef, new BlockFaceUV(new float[]{uMid, v0, uMid, v1}, 0)));
+            f.put(rimDir, new BlockElementFace(null, tintIndex, texRef, new BlockFaceUV(new float[]{uMid, v0, uMid, v1}, uvRot)));
             out.add(new BlockElement(new Vector3f(fx, yMin + eps, z0), new Vector3f(fx, yMax - eps, z1), f, null, true));
         }
     }
@@ -693,9 +714,11 @@ public final class Foliage3DMeshBuilder {
             float u1 = z1 - insetU;
             if (u1 < u0) u0 = u1 = 0.5f * (z0 + z1);
             float vMid = (gy + 0.5f) * cellV;
+            // FaceBakery maps U->X (wall thickness) and V->Z (rim length) on UP/DOWN; rotate 90(UP)/270(DOWN)!
+            int uvRot = isUp ? 90 : 270;
 
             Map<Direction, BlockElementFace> f = Maps.newHashMap();
-            f.put(rimDir, new BlockElementFace(null, tintIndex, texRef, new BlockFaceUV(new float[]{u0, vMid, u1, vMid}, 0)));
+            f.put(rimDir, new BlockElementFace(null, tintIndex, texRef, new BlockFaceUV(new float[]{u0, vMid, u1, vMid}, uvRot)));
             out.add(new BlockElement(new Vector3f(xMin + eps, fy, z0), new Vector3f(xMax - eps, fy, z1), f, null, true));
         }
 

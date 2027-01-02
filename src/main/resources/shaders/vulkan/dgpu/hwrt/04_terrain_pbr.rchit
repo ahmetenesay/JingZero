@@ -70,6 +70,24 @@ void main() {
     // Nether Portal Cross-Pixel Optical-Flow + Catmull-Rom Bicubic + 3-Layer Parallax Dimensional Shader
     // (evaluated for both primary rays AND secondary reflections/GI bounces so mirrors reflect the live swirling rift!)
     if ((pbrFlags & PBR_FLAG_NETHER_PORTAL_MASK) == PBR_FLAG_NETHER_PORTAL_MASK && !isEntityPart) {
+        if (!enteringFrontFace && !isFastSecondaryBounce) {
+            // Clean transparent exit pass through the back of the 4/16 portal slab (no double emission/darkening!)
+            prd.hitKind      = 2u;
+            prd.transKind    = 9u;
+            prd.albedo       = f16vec3(1.0);
+            prd.roughness    = float16_t(0.08);
+            prd.metallic     = float16_t(0.0);
+            prd.normal       = toFp16Norm3(geomNormal);
+            prd.geomNormal   = toFp16Norm3(geomNormal);
+            prd.ao           = float16_t(1.0);
+            prd.hitAlpha     = float16_t(0.0);
+            prd.skyLight     = float16_t(1.0);
+            prd.blockLight   = float16_t(1.0);
+            prd.emissiveMask = float16_t(0.0);
+            prd.sunVisibility = float16_t(0.0);
+            prd.radiance     = f16vec3(0.0);
+            return;
+        }
         vec3 pAlbedo, pEmissive, pShadingN;
         float pAlpha, pEmissiveMask;
         evaluateNetherPortalShader(
@@ -99,7 +117,16 @@ void main() {
     prd.waterColor = toFp16Unit3(mat.waterTint);
     bool isGlass = false;
     bool isOpticalCrystal = false;
-    if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
+    // IMPORTANT: Check optical dielectric crystal (PBR_FLAG_CLEARCOAT, e.g. Diamond Block) BEFORE generic
+    // PBR_FLAG_TRANSLUCENT because macroCol.translucentBlas() carries instance-level PBR_FLAG_TRANSLUCENT!
+    if (!isEntityPart && (pbrFlags & PBR_FLAG_CLEARCOAT) != 0u && !mat.isWater) {
+        // Transparent Optical Dielectric (Diamond Block, IOR 2.417, Cauchy dispersion + heightmap facet refraction!)
+        isOpticalCrystal = true;
+        prd.hitKind = 2u;
+        prd.transKind = enteringFrontFace ? 6u : 7u;
+        mat.roughness = clamp(min(mat.roughness, 0.045), 0.012, 0.045);
+        mat.metalness = 0.0;
+    } else if ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
         if (mat.isWater) {
             prd.hitKind = 2u; // Water surface
             prd.transKind = enteringFrontFace ? 1u : 3u;
@@ -120,13 +147,6 @@ void main() {
                 mat.metalness = 0.0;
             }
         }
-    } else if (!isEntityPart && (pbrFlags & PBR_FLAG_CLEARCOAT) != 0u && !mat.isWater) {
-        // Transparent Optical Dielectric (Diamond Block, IOR 2.417, Cauchy dispersion + heightmap facet refraction!)
-        isOpticalCrystal = true;
-        prd.hitKind = 2u;
-        prd.transKind = enteringFrontFace ? 6u : 7u;
-        mat.roughness = clamp(min(mat.roughness, 0.045), 0.012, 0.045);
-        mat.metalness = 0.0;
     }
 
     uint packedOverlay = (rec.materialInfo.z >> 16u) & 0xFFFFu;
@@ -247,8 +267,8 @@ void main() {
                 ? evaluateWaterDirectBRDF(shadingN, V, endKeyDir, mat.roughness, mat.waterTint)
                 : (isGlass
                 ? evaluateGlassDirectBRDF(shadingN, V, endKeyDir, mat.roughness, mat.albedo, mat.alpha)
-                : evaluateOmegaPBR(shadingN, mat.worldTangent, mat.worldBitangent, V, endKeyDir,
-                                   mat.albedo, mat.roughness, mat.metalness, mat.edge));
+                : evaluateOmegaPBR(shadingN, geomNormal, mat.worldTangent, mat.worldBitangent, V, endKeyDir,
+                                   mat.albedo, mat.roughness, mat.metalness, mat.edge, pbrFlags));
                 sunLight = pbrEnd * cosmicKey * savedSunVis * mix(0.75, 1.0, mat.ao);
             }
         }
@@ -277,7 +297,7 @@ void main() {
                     ? evaluateWaterDirectBRDF(shadingN, V, pDir, mat.roughness, mat.waterTint)
                     : (isGlass
                     ? evaluateGlassDirectBRDF(shadingN, V, pDir, mat.roughness, mat.albedo, mat.alpha)
-                    : evaluateOmegaPBR(shadingN, mat.worldTangent, mat.worldBitangent, V, pDir,
+                    : evaluateOmegaPBR(shadingN, geomNormal, mat.worldTangent, mat.worldBitangent, V, pDir,
                                        mat.albedo, mat.roughness, mat.metalness, mat.edge, pbrFlags));
                     sunLight += pbrPulsar * pulsarKeyCol * savedPulsarVis * mix(0.75, 1.0, mat.ao);
                 }
@@ -340,7 +360,7 @@ void main() {
                     ? evaluateWaterDirectBRDF(shadingN, V, L, mat.roughness, mat.waterTint)
                     : (isGlass
                             ? evaluateGlassDirectBRDF(shadingN, V, L, mat.roughness, mat.albedo, mat.alpha)
-                            : evaluateOmegaPBR(shadingN, mat.worldTangent, mat.worldBitangent, V, L, mat.albedo, mat.roughness, mat.metalness, mat.edge, pbrFlags));
+                            : evaluateOmegaPBR(shadingN, geomNormal, mat.worldTangent, mat.worldBitangent, V, L, mat.albedo, mat.roughness, mat.metalness, mat.edge, pbrFlags));
             sunLight = pbrDirect * sunColor * savedSunVis * mix(0.84, 1.0, mat.ao);
         }
     }
@@ -377,7 +397,7 @@ void main() {
                     ? evaluateWaterDirectBRDF(shadingN, V, Lmoon, mat.roughness, mat.waterTint)
                     : (isGlass
                             ? evaluateGlassDirectBRDF(shadingN, V, Lmoon, mat.roughness, mat.albedo, mat.alpha)
-                            : evaluateOmegaPBR(shadingN, mat.worldTangent, mat.worldBitangent, V, Lmoon, mat.albedo, mat.roughness, mat.metalness, mat.edge, pbrFlags));
+                            : evaluateOmegaPBR(shadingN, geomNormal, mat.worldTangent, mat.worldBitangent, V, Lmoon, mat.albedo, mat.roughness, mat.metalness, mat.edge, pbrFlags));
             moonLight = pbrMoon * moonColor * moonVis * mat.pomShadow * mix(0.84, 1.0, mat.ao);
         }
     }
@@ -403,13 +423,13 @@ void main() {
     vec3  iblLight   = vec3(0.0);
     if (mat.isWater) {
         if (push.enableGI == 0u || prd.bounceIndex > 0u) {
-            iblLight = evaluateSkyboxIBL(shadingN, V, L, mat.waterTint * 0.08, mat.roughness, 0.0, 1.0, 1.0)
+            iblLight = evaluateSkyboxIBL(shadingN, geomNormal, V, L, mat.waterTint * 0.08, mat.roughness, 0.0, 1.0, 1.0)
             * envAmbient * 0.95 * skyVisTerm;
         }
     } else if (isGlass) {
         float frameMask = smoothstep(0.55, 0.92, mat.alpha);
         if (frameMask > 0.01) {
-            iblLight = evaluateSkyboxIBL(shadingN, V, L, mat.albedo, mat.roughness, 0.0, 0.0, mat.ao)
+            iblLight = evaluateSkyboxIBL(shadingN, geomNormal, V, L, mat.albedo, mat.roughness, 0.0, 0.0, mat.ao)
             * envAmbient * 0.55 * skyVisTerm * frameMask;
         }
     } else {
@@ -420,7 +440,7 @@ void main() {
         float specIblWeight = (push.enableGI != 0u && prd.bounceIndex == 0u && isRtSpecReflEnabled())
         ? max(1.0 - rtSpecBlend, minRoughMetalIbl)
         : 1.0;
-        vec3 baseIbl = evaluateSkyboxIBL(shadingN, V, L, mat.albedo, mat.roughness, mat.metalness, specIblWeight, mat.ao)
+        vec3 baseIbl = evaluateSkyboxIBL(shadingN, geomNormal, V, L, mat.albedo, mat.roughness, mat.metalness, specIblWeight, mat.ao)
         * envAmbient * iblScale * skyVisTerm;
 
         if (isRtSkyIblEnabled() && push.enableGI != 0u && prd.bounceIndex == 0u && gl_HitTEXT < 56.0 && (endDim || skyLightNorm > 0.02)) {
@@ -479,14 +499,16 @@ void main() {
         torchSpec = tF0 * (tD * 0.070 * tF_scale) * torchCol * pow(blockLightNorm, 1.8) * mix(0.55, 1.0, mat.ao) * surfaceDiffuseScale;
     }
     // True Ray-Traced Colored Lighting & Stained Glass Spectral Transmission!
-    // Uses exact voxel-box entry distance (0.5 / max(|Lx|,|Ly|,|Lz|)) so shadow rays NEVER self-occlude
-    // against full 1x1x1 Sea Lanterns or Beacons, casting vivid purple/red/cyan light through stained glass!
+    // Selects up to 8 closest in-range emitters relative to THIS worldPos (never wasting rays on distant lights
+    // behind walls, and NEVER letting lights past the ray budget leak unshadowed white through glass or walls!).
     vec3 coloredDynLight = vec3(0.0);
     vec3 foliageDynTrans = vec3(0.0);
     float coloredCoverage = 0.0;
     bool anyDynLightInRange = false;
     if (prd.bounceIndex == 0u && gl_HitTEXT < 72.0) {
-        int raysCast = 0;
+        int topIdx[8] = int[8](-1, -1, -1, -1, -1, -1, -1, -1);
+        float topD2[8] = float[8](1e9, 1e9, 1e9, 1e9, 1e9, 1e9, 1e9, 1e9);
+        int topCount = 0;
         for (int ci = 0; ci < 16; ++ci) {
             float cRad = camera.dynLightPosRad[ci].w;
             if (cRad <= 0.1) continue;
@@ -494,6 +516,27 @@ void main() {
             float d2C = dot(toC, toC);
             if (d2C >= cRad * cRad || d2C < 1e-4) continue;
             anyDynLightInRange = true;
+            if (topCount < 8) {
+                topIdx[topCount] = ci;
+                topD2[topCount] = d2C;
+                topCount++;
+            } else {
+                int worstSlot = 0;
+                for (int k = 1; k < 8; ++k) {
+                    if (topD2[k] > topD2[worstSlot]) worstSlot = k;
+                }
+                if (d2C < topD2[worstSlot]) {
+                    topIdx[worstSlot] = ci;
+                    topD2[worstSlot] = d2C;
+                }
+            }
+        }
+        for (int ti = 0; ti < topCount; ++ti) {
+            int ci = topIdx[ti];
+            float cRad = camera.dynLightPosRad[ci].w;
+            vec3 lPos = camera.dynLightPosRad[ci].xyz;
+            vec3 toC = lPos - worldPos;
+            float d2C = topD2[ti];
             float distC = sqrt(d2C);
             vec3 Lc = toC / distC;
             float rawNdl = dot(shadingN, Lc);
@@ -502,15 +545,18 @@ void main() {
 
             float cVis = 1.0;
             vec3 glassTint = vec3(1.0);
-            if (push.enableShadows != 0u && raysCast < 6) {
-                // Exact ray distance to the outer boundary of the 1x1x1 emissive block cube!
-                float lightHalfExtent = 0.5 / max(abs(Lc.x), max(abs(Lc.y), abs(Lc.z)));
-                float traceLen = distC - lightHalfExtent - 0.04;
-                if (traceLen > 0.02) {
+            if (push.enableShadows != 0u) {
+                // Full 1x1x1 cube emitters are centered at fract(y)==0.5 -> stop just outside the emitter cube face;
+                // floor-recessed emitters lifted inside overlying stained glass (fract(y)!=0.5) trace right into the glass!
+                bool isCubeCentered = (abs(fract(lPos.y) - 0.5) < 0.05);
+                float lightHalfExtent = isCubeCentered
+                        ? (0.5 / max(abs(Lc.x), max(abs(Lc.y), abs(Lc.z))))
+                        : 0.04;
+                float traceLen = distC - lightHalfExtent - 0.03;
+                if (traceLen > 0.015) {
                     vec3 cOrigin = (geomNdl >= 0.0) ? shadowOrigin : jzOffsetRay(displacedOrigin - geomNormal * 0.012, -geomNormal);
                     // Non-opaque trace invokes 07_shadow_alpha.rahit -> exponential Beer-Lambert stained-glass tint!
                     cVis = traceVisibilityRayDist(cOrigin, Lc, traceLen, false, glassTint);
-                    raysCast++;
                 }
             }
             if (cVis <= 0.005) continue;
@@ -522,7 +568,7 @@ void main() {
             float winC = max(0.0, 1.0 - normD * normD);
             // Smooth 3D Euclidean inverse-square falloff (zero Manhattan/diagonal diamond grid artifacts!)
             float attC = (winC * winC) / (0.28 + d2C * 0.12);
-            vec3 lCol = camera.dynLightColPow[ci].rgb * glassTint * (camera.dynLightColPow[ci].w * (cSat > 0.12 ? 2.10 : 1.25));
+            vec3 lCol = camera.dynLightColPow[ci].rgb * glassTint * (camera.dynLightColPow[ci].w * (cSat > 0.12 ? 2.15 : 1.25));
             vec3 cDiff, cSpec;
             jzEvaluateDirectPBR(shadingN, geomNormal, V, Lc, mat.albedo, mat.roughness, mat.metalness, cDiff, cSpec);
             coloredDynLight += (cDiff * mix(0.65, 1.0, mat.ao) + cSpec) * lCol * (attC * cVis);

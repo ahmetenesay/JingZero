@@ -105,9 +105,10 @@ vec3 SampleGGXMicrofacetNormal(vec3 N, vec3 V, float roughness, float u1, float 
     return normalize(Ne.x * T + Ne.y * B + Ne.z * N);
 }
 
-// Eto & Tokuyoshi (SIGGRAPH Asia 2023) Bounded VNDF Sampling for Reflections:
-// Eliminates wasted lower-hemisphere reflection samples at grazing angles -> dramatically cleaner rough metals!
-vec3 SampleGGXVNDF(vec3 N, vec3 V, float roughness, float u1, float u2) {
+// Eto & Tokuyoshi (SIGGRAPH Asia 2023) Bounded VNDF Sampling for Reflections WITH Exact Estimator Weight:
+// Eliminates wasted lower-hemisphere reflection samples AND applies exact spherical-cap Jacobian ratio
+// (1 + b) / (1 + i_std.z) * height-correlated G2/G1 so rough metals (G=0, B=255) conserve 100% energy!
+vec3 SampleGGXVNDFBounded(vec3 N, vec3 V, float roughness, float u1, float u2, out float outWeight) {
     vec3 up = abs(N.z) < 0.999 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
     vec3 T = normalize(cross(up, N));
     vec3 B = cross(N, T);
@@ -133,8 +134,21 @@ vec3 SampleGGXVNDF(vec3 N, vec3 V, float roughness, float u1, float u2) {
     vec3 m_std = i_std + o_std;
     vec3 m = normalize(vec3(alpha * m_std.x, alpha * m_std.y, max(0.0, m_std.z)));
     vec3 H = normalize(m.x * T + m.y * B + m.z * N);
+    vec3 L = normalize(reflect(-V, H));
 
-    return normalize(reflect(-V, H));
+    float NdotV = max(1e-4, i.z);
+    float NdotL = max(1e-4, dot(N, L));
+    float lambdaV = 0.5 * (-1.0 + sqrt(1.0 + a2 * (1.0 - NdotV * NdotV) / max(NdotV * NdotV, 1e-6)));
+    float lambdaL = 0.5 * (-1.0 + sqrt(1.0 + a2 * (1.0 - NdotL * NdotL) / max(NdotL * NdotL, 1e-6)));
+    float g2OverG1 = (1.0 + lambdaV) / max(1.0 + lambdaV + lambdaL, 1e-4);
+    float capPdfRatio = (1.0 + b) / max(1.0 + i_std.z, 1e-4);
+    outWeight = clamp(g2OverG1 * capPdfRatio, 0.0, 1.0);
+    return L;
+}
+
+vec3 SampleGGXVNDF(vec3 N, vec3 V, float roughness, float u1, float u2) {
+    float unusedW;
+    return SampleGGXVNDFBounded(N, V, roughness, u1, u2, unusedW);
 }
 
 // =============================================================================

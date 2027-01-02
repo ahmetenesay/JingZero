@@ -79,7 +79,7 @@ public final class JZRichTooltipRenderer {
     public static PerfTier classifyPerfTier(String title, String rawText) {
         String s = ((title == null ? "" : title) + " " + (rawText == null ? "" : rawText)).toLowerCase(Locale.ROOT);
         if (s.contains("rt") || s.contains("ışın izleme") || s.contains("ray") || s.contains("bounce")
-                || s.contains("spp") || s.contains("dlaa") || s.contains("10048") || s.contains("zstd")
+                || s.contains("spp") || s.contains("dlaa") || s.contains("10048") || s.contains("65535") || s.contains("zstd")
                 || s.contains("embree") || s.contains("path tracing") || s.contains("çözünürlük ölçeği")
                 || s.contains("8x") || s.contains("ultra") || s.contains("kırılma") || s.contains("fracture")
                 || s.contains("oidn") || s.contains("deepdvc") || s.contains("culling")) {

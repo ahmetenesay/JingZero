@@ -39,10 +39,11 @@ bool evaluateHybridGbufPrimaryHit(
     jzDecodeGbufMeta(gPosValid.w, isDhRasterHit, gFlagFoliage, gHasExactGeomN, gGeomN);
 
     // Foreground water/glass/diamond/entity check (mask 0x02 skips ALL static opaque terrain BLASes!)
+    // Always preserve non-opaque rayFlags so nearby foreground alpha-cutout entities & stained glass
+    // render cleanly even when the opaque background behind them is Distant Horizons or >72m away!
     float fgMaxDist = min(gDist - 0.04, push.rayMaxDist);
     if (fgMaxDist > 0.12) {
-        uint fgFlags = (isDhRasterHit || gDist > 72.0) ? gl_RayFlagsOpaqueEXT : rayFlags;
-        JZ_TRACE_RADIANCE_MASK(fgFlags, 0x02, sOrigin, tMin, sDir, fgMaxDist);
+        JZ_TRACE_RADIANCE_MASK(rayFlags, 0x02, sOrigin, tMin, sDir, fgMaxDist);
     }
     if (prd.hitKind != 0u) {
         return true; // Foreground translucent/diamond/entity ray already populated prd
@@ -204,7 +205,7 @@ bool evaluateHybridGbufPrimaryHit(
     float gSpecIblW = (push.enableGI != 0u && rtSpecReflOn && !useRasterShadingOnly)
     ? max(1.0 - gRtSpecBlend, gMinRoughMetalIbl)
     : 1.0;
-    vec3 gIbl = evaluateSkyboxIBL(gN, gV, sunDirNorm, gAlb, gRough, gMetal, gSpecIblW, gAo)
+    vec3 gIbl = evaluateSkyboxIBL(gN, gGeomN, gV, sunDirNorm, gAlb, gRough, gMetal, gSpecIblW, gAo)
     * (gEnvAmb * gAmbScale * gSkyVisTerm)
     + gAlb * gKd * brickIrr * (0.26 * gAo);
 
@@ -212,12 +213,16 @@ bool evaluateHybridGbufPrimaryHit(
     vec3 gCaveFloor = gAlb * gKd * mix(vec3(0.004, 0.0045, 0.006), vec3(0.42, 0.45, 0.52), gNv) * mix(gAo, 1.0, gNv * 0.25);
 
     // 16 Radial Inverse-Square Ray-Traced Colored Lights + Stained-Glass Beer-Lambert Transmission
+    // Selects up to 8 closest in-range emitters relative to gWorldPos and traces shadow rays for ALL selected
+    // emitters (zero unshadowed white light leak through stained glass or walls!).
     vec3 gDynLight = vec3(0.0);
     vec3 gFoliageDyn = vec3(0.0);
     float gColoredCov = 0.0;
     bool gAnyDynInRange = false;
     if (!useRasterShadingOnly && gDist < 76.0) {
-        int gRaysCast = 0;
+        int gTopIdx[8] = int[8](-1, -1, -1, -1, -1, -1, -1, -1);
+        float gTopD2[8] = float[8](1e9, 1e9, 1e9, 1e9, 1e9, 1e9, 1e9, 1e9);
+        int gTopCount = 0;
         for (int ci = 0; ci < 16; ++ci) {
             float cRad = camera.dynLightPosRad[ci].w;
             if (cRad <= 0.1) continue;
@@ -225,6 +230,27 @@ bool evaluateHybridGbufPrimaryHit(
             float d2C = dot(toC, toC);
             if (d2C >= cRad * cRad || d2C < 1e-4) continue;
             gAnyDynInRange = true;
+            if (gTopCount < 8) {
+                gTopIdx[gTopCount] = ci;
+                gTopD2[gTopCount] = d2C;
+                gTopCount++;
+            } else {
+                int worstSlot = 0;
+                for (int k = 1; k < 8; ++k) {
+                    if (gTopD2[k] > gTopD2[worstSlot]) worstSlot = k;
+                }
+                if (d2C < gTopD2[worstSlot]) {
+                    gTopIdx[worstSlot] = ci;
+                    gTopD2[worstSlot] = d2C;
+                }
+            }
+        }
+        for (int ti = 0; ti < gTopCount; ++ti) {
+            int ci = gTopIdx[ti];
+            float cRad = camera.dynLightPosRad[ci].w;
+            vec3 lPos = camera.dynLightPosRad[ci].xyz;
+            vec3 toC = lPos - gWorldPos;
+            float d2C = gTopD2[ti];
             float distC = sqrt(d2C);
             vec3 Lc = toC / distC;
             float rawNdl = dot(gN, Lc);
@@ -233,13 +259,15 @@ bool evaluateHybridGbufPrimaryHit(
 
             float cVis = 1.0;
             vec3 glassTint = vec3(1.0);
-            if (push.enableShadows != 0u && gRaysCast < 6) {
-                float lightHalfExtent = 0.5 / max(abs(Lc.x), max(abs(Lc.y), abs(Lc.z)));
-                float traceLen = distC - lightHalfExtent - 0.04;
-                if (traceLen > 0.02) {
+            if (push.enableShadows != 0u) {
+                bool isCubeCentered = (abs(fract(lPos.y) - 0.5) < 0.05);
+                float lightHalfExtent = isCubeCentered
+                ? (0.5 / max(abs(Lc.x), max(abs(Lc.y), abs(Lc.z))))
+                : 0.04;
+                float traceLen = distC - lightHalfExtent - 0.03;
+                if (traceLen > 0.015) {
                     vec3 cOrigin = (geomNdl >= 0.0) ? gShadowOrig : jzOffsetRay(gWorldPos - gGeomN * 0.012, -gGeomN);
                     cVis = traceColoredLightShadowRay(cOrigin, Lc, traceLen, glassTint);
-                    gRaysCast++;
                 }
             }
             if (cVis <= 0.005) continue;

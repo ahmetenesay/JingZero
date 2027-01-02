@@ -55,9 +55,11 @@ bool evaluatePrimaryDeterministicSpec(
     vec3 surfB = normalize(cross(shadingN, surfT));
 
     vec2 specSobol = OwenScrambledSobol(uvec2(pixel) + uvec2(53u, 97u), s, frameIdx);
-    vec3 specDir = SampleGGXVNDF(shadingN, V, savedRough, specSobol.x, specSobol.y);
+    float vndfBoundW = 1.0;
+    vec3 specDir = SampleGGXVNDFBounded(shadingN, V, savedRough, specSobol.x, specSobol.y, vndfBoundW);
     if (dot(specDir, geomN) <= 0.001) {
         specDir = reflect(sDir, geomN);
+        vndfBoundW = 1.0;
     }
     specDir = normalize(specDir);
 
@@ -67,15 +69,12 @@ bool evaluatePrimaryDeterministicSpec(
 
     vec3 H = normalize(V + specDir);
     float VdotH = clamp(dot(V, H), 0.0, 1.0);
-    float NdotL_spec = max(0.03, dot(shadingN, specDir));
     vec3 specF0 = mix(vec3(0.04), savedAlbedo, savedMetal);
     vec3 F_vh = specF0 + (vec3(1.0) - specF0) * jzPow5(1.0 - VdotH);
-    float alpha = savedRough * savedRough;
-    float a2 = alpha * alpha;
-    float g1L = (2.0 * NdotL_spec) / max(1e-4, NdotL_spec + sqrt(a2 + (1.0 - a2) * NdotL_spec * NdotL_spec));
     vec3 msComp = jzMultiScatterCompensation(specF0, savedRough, NdotV_surf);
-    float specAo = mix(savedAo, 1.0, (1.0 - savedRough) * savedMetal * 0.78);
-    vec3 specWeight = min(F_vh * g1L * msComp, vec3(1.25)) * specAo * rtSpecW;
+    // Preserve crisp dark dielectric reflections on smooth non-metals (G=255, B=0) and full reflectivity on mirrors (G=255, B=255)
+    float specAo = mix(savedAo, 1.0, (1.0 - savedRough) * mix(0.55, 0.85, savedMetal));
+    vec3 specWeight = min(F_vh * vndfBoundW * msComp, vec3(1.25)) * specAo * rtSpecW;
 
     bool foundEmitFace = false;
     vec3 foundEmitCenter = vec3(0.0);
@@ -98,12 +97,16 @@ bool evaluatePrimaryDeterministicSpec(
                 specRad, savedHitPos, specDir, prd.hitT, reflMaxDist,
                 sunDirNorm, float(prd.skyLight));
         }
-        if (savedRough < 0.14 && isOpenVklVolumeActive()) {
-            float sDist = min((prd.hitKind != 0u) ? prd.hitT : push.rayMaxDist, 64.0);
-            vec4 sVol = evaluateOpenVklSmokeDustFire(
-                savedHitPos + geomN * 0.02, specDir, sDist, sunDirNorm,
-                SpatiotemporalBlueNoise(uvec2(pixel), frameIdx + 29u), camera.camPos.w, 4);
-            specRad = specRad * sVol.a + sVol.rgb;
+        if (savedRough < 0.16) {
+            float sDist = (prd.hitKind != 0u) ? prd.hitT : reflMaxDist;
+            if (isOpenVklVolumeActive()) {
+                vec4 sVol = evaluateOpenVklSmokeDustFire(
+                    savedHitPos + geomN * 0.02, specDir, min(sDist, 64.0), sunDirNorm,
+                    SpatiotemporalBlueNoise(uvec2(pixel), frameIdx + 29u), camera.camPos.w, 4);
+                specRad = specRad * sVol.a + sVol.rgb;
+            }
+            // Reflect active #96dbff Beacon sky-laser beams in smooth mirrors & polished dielectrics!
+            specRad += evaluateBeaconLaserReflection(savedHitPos + geomN * 0.02, specDir, sDist, camera.camPos.w);
         }
         if (prd.hitKind != 0u) {
             vec3 prdWater32 = vec3(prd.waterColor);

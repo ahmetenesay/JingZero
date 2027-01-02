@@ -68,8 +68,9 @@ layout(location = 7) out vec2 outBlockSkyLight[];
 
 // Synchronized analytical wind displacement matching CPU WindFieldSystem.sampleWindVelocity()
 vec3 jzComputeFoliageWindOffsetAt(vec3 worldPos, uint pbrFlags, float timeSec) {
-    // Only displace foliage (leaves, tall grass, ferns, flowers, vines, saplings, crops)
-    bool isFoliage = ((pbrFlags & 16u) != 0u) || ((pbrFlags & 1024u) != 0u);
+    // Only displace true botanical foliage (PBR_FLAG_AAA_FOLIAGE_SSS 16384u or cutout biome-tinted plants);
+    // NEVER displace solid soil blocks like grass_block (which have 16u without 1024u/16384u)!
+    bool isFoliage = ((pbrFlags & 16384u) != 0u) || (((pbrFlags & 16u) != 0u) && ((pbrFlags & 1024u) != 0u));
     if (!isFoliage) {
         return vec3(0.0);
     }

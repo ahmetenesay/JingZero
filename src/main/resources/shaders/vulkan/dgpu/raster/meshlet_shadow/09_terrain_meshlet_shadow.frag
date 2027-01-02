@@ -28,8 +28,9 @@ layout(set = 2, binding = 0) uniform sampler2DArray BlockTextures;
 
 void main() {
     uint pbrFlags = inSliceAndFlags.y;
-    // Translucent water/glass should not cast pitch-black opaque shadows
-    if ((pbrFlags & 2048u) != 0u) {
+    // Translucent water/glass (2048u) AND transparent optical dielectrics like Diamond Block (32768u)
+    // must NOT cast pitch-black opaque depth shadows — mask-0x02 HWRT handles their colored caustics!
+    if ((pbrFlags & (2048u | 32768u)) != 0u) {
         discard;
     }
     // Alpha-cutout foliage (leaves, tall grass, flowers, vines, rails): alpha test at mip 1 for fast cache-friendly dappled shadows

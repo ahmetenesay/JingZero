@@ -85,13 +85,16 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
     mat.is5ChEmissive = false;
     mat.emissiveUv = surf.uv32;
 
-    vec3 geomN = vec3(surf.geomNormal16);
+    vec3 outwardGeomN = vec3(surf.geomNormal16);
+    bool isBackFacing = (dot(outwardGeomN, V) < 0.0);
+    vec3 geomN = isBackFacing ? -outwardGeomN : outwardGeomN;
     vec3 T = vec3(surf.tangent16);
     vec3 B = vec3(surf.bitangent16);
     vec2 uv = surf.uv32;
 
     float NdotV = max(0.001, dot(geomN, V));
 
+    // Resolve directional face slice using true outward cube face normal (never inverted on glass/diamond exit!)
     uint faceSliceId = resolveDirectionalFaceSlice(surf.geomNormal16, rec);
     uint pbrFlags = rec.materialInfo.y & 0xFFFFu;
     uint sharedPhys = (rec.materialInfo.y >> 16u) & 0x7FFFu;
@@ -280,23 +283,45 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
                 tangentNormal = hitPomWall ? pomPatchNormalTS : vec3(0.0, 0.0, 1.0);
             }
 
-            // Glass & Optical Crystal (Diamond Block) Heightmap Edge-Bevel Refraction Normals!
-            // Samples RHGSBM.r heightmap gradient to produce true beveled refractive slopes along glass edges & diamond facets!
-            bool isOpticalRefractor = !isEntityOrItem && !isDhTerrainInst
+            // Glass & Optical Crystal (Diamond Block) Multi-Scale Heightmap Edge-Bevel Refraction Normals!
+            // Samples fine + macro RHGSBM.r heightmap slopes so 1K beveled glass edges & diamond facets visibly bend light
+            // on BOTH entry and exit boundaries (skips water surfaces which use Navier-Stokes ripples).
+            bool looksLikeWater = ((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u)
+            && ((pbrFlags & PBR_FLAG_CLEARCOAT) == 0u)
+            && ((surf.vertexColor.b > surf.vertexColor.r * 1.06) || (surf.vertexColor.g > surf.vertexColor.r * 1.06));
+            bool isOpticalRefractor = !isEntityOrItem && !isDhTerrainInst && !looksLikeWater
             && ((pbrFlags & PBR_FLAG_HAS_RHGSBM) != 0u)
             && (((pbrFlags & PBR_FLAG_TRANSLUCENT) != 0u) || ((pbrFlags & PBR_FLAG_CLEARCOAT) != 0u))
-            && (hitDist < 48.0);
+            && (hitDist < 56.0);
             if (isOpticalRefractor) {
                 int hMaxMip = max(0, textureQueryLevels(BlockRHGSBMTextures) - 1);
-                float hLod = clamp(lod, getBaseTextureMip(), float(hMaxMip));
-                ivec2 hDimO = max(textureSize(BlockRHGSBMTextures, int(hLod)).xy, ivec2(16));
-                vec2 hStep = 1.5 / vec2(hDimO);
-                float hR = textureLod(BlockRHGSBMTextures, vec3(uv + vec2(hStep.x, 0.0), physicsSlice), hLod).r;
-                float hL = textureLod(BlockRHGSBMTextures, vec3(uv - vec2(hStep.x, 0.0), physicsSlice), hLod).r;
-                float hD = textureLod(BlockRHGSBMTextures, vec3(uv + vec2(0.0, hStep.y), physicsSlice), hLod).r;
-                float hU = textureLod(BlockRHGSBMTextures, vec3(uv - vec2(0.0, hStep.y), physicsSlice), hLod).r;
-                float bevelGain = ((pbrFlags & PBR_FLAG_CLEARCOAT) != 0u) ? 2.15 : 1.65;
-                vec3 heightBevelN = normalize(vec3(-(hR - hL) * bevelGain, -(hD - hU) * bevelGain, 1.0));
+                float hLodFine = clamp(lod, getBaseTextureMip(), float(hMaxMip));
+                float hLodMacro = clamp(max(hLodFine + 2.0, 2.0), getBaseTextureMip(), float(hMaxMip));
+                ivec2 hDimO = max(textureSize(BlockRHGSBMTextures, int(hLodFine)).xy, ivec2(16));
+                vec2 hStepF = 2.0 / vec2(hDimO);
+                vec2 hStepM = vec2(0.012);
+                vec2 tileBaseO = floor(uv);
+                vec2 uvR_f = tileBaseO + clamp(uv - tileBaseO + vec2(hStepF.x, 0.0), vec2(0.001), vec2(0.999));
+                vec2 uvL_f = tileBaseO + clamp(uv - tileBaseO - vec2(hStepF.x, 0.0), vec2(0.001), vec2(0.999));
+                vec2 uvD_f = tileBaseO + clamp(uv - tileBaseO + vec2(0.0, hStepF.y), vec2(0.001), vec2(0.999));
+                vec2 uvU_f = tileBaseO + clamp(uv - tileBaseO - vec2(0.0, hStepF.y), vec2(0.001), vec2(0.999));
+                float gxF = textureLod(BlockRHGSBMTextures, vec3(uvR_f, physicsSlice), hLodFine).r
+                - textureLod(BlockRHGSBMTextures, vec3(uvL_f, physicsSlice), hLodFine).r;
+                float gyF = textureLod(BlockRHGSBMTextures, vec3(uvD_f, physicsSlice), hLodFine).r
+                - textureLod(BlockRHGSBMTextures, vec3(uvU_f, physicsSlice), hLodFine).r;
+
+                vec2 uvR_m = tileBaseO + clamp(uv - tileBaseO + vec2(hStepM.x, 0.0), vec2(0.001), vec2(0.999));
+                vec2 uvL_m = tileBaseO + clamp(uv - tileBaseO - vec2(hStepM.x, 0.0), vec2(0.001), vec2(0.999));
+                vec2 uvD_m = tileBaseO + clamp(uv - tileBaseO + vec2(0.0, hStepM.y), vec2(0.001), vec2(0.999));
+                vec2 uvU_m = tileBaseO + clamp(uv - tileBaseO - vec2(0.0, hStepM.y), vec2(0.001), vec2(0.999));
+                float gxM = textureLod(BlockRHGSBMTextures, vec3(uvR_m, physicsSlice), hLodMacro).r
+                - textureLod(BlockRHGSBMTextures, vec3(uvL_m, physicsSlice), hLodMacro).r;
+                float gyM = textureLod(BlockRHGSBMTextures, vec3(uvD_m, physicsSlice), hLodMacro).r
+                - textureLod(BlockRHGSBMTextures, vec3(uvU_m, physicsSlice), hLodMacro).r;
+
+                float bevelGain = ((pbrFlags & PBR_FLAG_CLEARCOAT) != 0u) ? 2.65 : 2.15;
+                vec2 gradH = (vec2(gxF, gyF) * 0.55 + vec2(gxM, gyM) * 0.75) * bevelGain;
+                vec3 heightBevelN = normalize(vec3(-gradH.x, -gradH.y, 1.0));
                 tangentNormal = jzCombineNormalsRNM(tangentNormal, heightBevelN);
             }
 
@@ -421,13 +446,16 @@ PbrMaterialSample evaluate5ChannelPBR(DecodedSurface16 surf, GeometryInstanceRec
     float aoPow = max(getAoStrength(), 0.001);
     mat.ao = clamp(pow(max(mat.ao, 1e-4), aoPow), 0.04, 1.0);
 
+    // On back-facing exits (e.g. exiting glass/diamond block), negate the entire outward perturbed normal (-N_out)
+    // so heightmap bevel slopes & diamond facets bend exiting rays with exact Snell physical orientation!
     f16vec3 tNorm16 = f16RenormalizeUnit(f16vec3(tangentNormal));
-    f16vec3 worldN16 = f16RenormalizeUnit(
+    f16vec3 worldOutN16 = f16RenormalizeUnit(
         surf.tangent16 * tNorm16.x +
         surf.bitangent16 * tNorm16.y +
         surf.geomNormal16 * tNorm16.z
     );
-    mat.worldNormal = jzEnsureValidShadingNormal(geomN, vec3(worldN16), V);
+    vec3 signedWorldN = isBackFacing ? -vec3(worldOutN16) : vec3(worldOutN16);
+    mat.worldNormal = jzEnsureValidShadingNormal(geomN, signedWorldN, V);
 
     vec3 surfT0 = vec3(surf.tangent16);
     vec3 orthoT = surfT0 - mat.worldNormal * dot(surfT0, mat.worldNormal);

@@ -49,27 +49,69 @@ void evaluateFastSecondaryBounceHit(
     vec3 fastSky = sampleFastSkyIrradiance(geomNormal, L, endD);
     bounceRad += mat.albedo * fastSky * max(0.45, camera.skyHorizon.w) * 0.85 * skyTerm;
 
-    // True radial inverse-square colored lights on GI bounces (NO Manhattan diamond yellow wash!)
+    // True shadowed & stained-glass-tinted radial colored lights on GI bounces & mirror reflections!
+    // Traces a non-opaque Beer-Lambert visibility ray for the closest 1 (GI) or 2 (mirror reflection) lights
+    // so secondary GI bounces, mirrors, and the 3D irradiance brick cache NEVER leak unshadowed white light
+    // through purple stained glass or solid walls!
     vec3 bounceDyn = vec3(0.0);
     float bDynCov = 0.0;
+    bool bAnyDynInRange = false;
+    bool isSpecBounce = (prd.transKind == 4u);
+    int maxBounceLights = isSpecBounce ? 2 : 1;
+    int nearIdx[2] = int[2](-1, -1);
+    float nearD2[2] = float[2](1e9, 1e9);
     for (int bi = 0; bi < 16; ++bi) {
         float bRad = camera.dynLightPosRad[bi].w;
         if (bRad <= 0.1) continue;
         vec3 toB = camera.dynLightPosRad[bi].xyz - worldPos;
         float d2B = dot(toB, toB);
         if (d2B >= bRad * bRad || d2B < 1e-4) continue;
+        bAnyDynInRange = true;
+        if (d2B < nearD2[0]) {
+            nearD2[1] = nearD2[0]; nearIdx[1] = nearIdx[0];
+            nearD2[0] = d2B; nearIdx[0] = bi;
+        } else if (d2B < nearD2[1]) {
+            nearD2[1] = d2B; nearIdx[1] = bi;
+        }
+    }
+    vec3 bShadowOrig = jzOffsetRay(worldPos + geomNormal * 0.012, geomNormal);
+    for (int k = 0; k < maxBounceLights; ++k) {
+        int bi = nearIdx[k];
+        if (bi < 0) continue;
+        float bRad = camera.dynLightPosRad[bi].w;
+        vec3 lPos = camera.dynLightPosRad[bi].xyz;
+        vec3 toB = lPos - worldPos;
+        float d2B = nearD2[k];
         float distB = sqrt(d2B);
         vec3 Lb = toB / distB;
-        float ndlB = max(0.0, (dot(geomNormal, Lb) + 0.25) / 1.25);
+        float ndlB = max(0.0, dot(geomNormal, Lb));
         if (ndlB <= 0.002) continue;
+
+        float bVis = 1.0;
+        vec3 bTint = vec3(1.0);
+        if (push.enableShadows != 0u) {
+            bool isCubeCentered = (abs(fract(lPos.y) - 0.5) < 0.05);
+            float halfExt = isCubeCentered ? (0.5 / max(abs(Lb.x), max(abs(Lb.y), abs(Lb.z)))) : 0.04;
+            float bTraceLen = distB - halfExt - 0.03;
+            if (bTraceLen > 0.015) {
+                bVis = traceVisibilityRayDist(bShadowOrig, Lb, bTraceLen, false, bTint);
+            }
+        }
+        if (bVis <= 0.005) continue;
+
+        float bMax = max(bTint.r, max(bTint.g, bTint.b));
+        float bMin = min(bTint.r, min(bTint.g, bTint.b));
+        float bSat = (bMax > 1e-4) ? ((bMax - bMin) / bMax) : 0.0;
         float normB = distB / bRad;
         float winB = max(0.0, 1.0 - normB * normB);
-        float attB = (winB * winB) / (0.32 + d2B * 0.11);
-        bounceDyn += (mat.albedo / PI) * camera.dynLightColPow[bi].rgb * (camera.dynLightColPow[bi].w * attB * ndlB);
-        bDynCov = clamp(bDynCov + attB * 1.2, 0.0, 1.0);
+        float attB = (winB * winB) / (0.30 + d2B * 0.12);
+        bounceDyn += (mat.albedo / PI) * camera.dynLightColPow[bi].rgb * bTint
+        * (camera.dynLightColPow[bi].w * (bSat > 0.12 ? 2.10 : 1.25) * attB * ndlB * bVis);
+        bDynCov = clamp(bDynCov + attB * bVis * 1.4, 0.0, 1.0);
     }
     bounceRad += min(bounceDyn, vec3(16.0));
-    bounceRad += mat.albedo * vec3(1.8, 1.12, 0.48) * pow(bLight, 2.6) * mix(0.22, 0.0, bDynCov);
+    float bYellowKeep = bAnyDynInRange ? 0.0 : mix(0.10, 0.0, bDynCov);
+    bounceRad += mat.albedo * vec3(1.8, 1.12, 0.48) * pow(bLight, 2.6) * bYellowKeep;
 
     float emitM = 0.0;
     if ((pbrFlags & PBR_FLAG_EMISSIVE) != 0u) {

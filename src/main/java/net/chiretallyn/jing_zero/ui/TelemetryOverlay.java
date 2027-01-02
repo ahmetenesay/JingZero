@@ -377,7 +377,7 @@ public class TelemetryOverlay implements AutoCloseable {
             }
         }, "JingZero-F3FrameBaker-" + targetW + "x" + targetH);
         baker.setDaemon(true);
-        baker.setPriority(Thread.NORM_PRIORITY - 1);
+        baker.setPriority(Thread.NORM_PRIORITY - 2);
         baker.start();
     }
 

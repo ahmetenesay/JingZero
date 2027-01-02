@@ -47,8 +47,8 @@ SemanticMaterialWeights classifySemanticMaterial(
         float matteCloth = smoothstep(0.45, 0.78, roughness) * nonMetal;
         w.clothSheen = clamp(matteCloth * (1.0 - w.skinSss) * (1.0 - w.hairAniso) * 0.72, 0.0, 0.72);
     } else {
-        if (isFoliage && (pbrFlags & PBR_FLAG_TRANSLUCENT) == 0u) {
-            w.foliageTrans = isCutout ? 0.78 : 0.35;
+        if (isFoliage && (pbrFlags & PBR_FLAG_TRANSLUCENT) == 0u && (pbrFlags & PBR_FLAG_AAA_FOLIAGE_SSS) == 0u) {
+            w.foliageTrans = isCutout ? 0.78 : 0.0;
         }
         if ((pbrFlags & PBR_FLAG_TRANSLUCENT) == 0u && metalness < 0.05 && hsv.y < 0.12 && luma > 0.62 && roughness > 0.35) {
             w.skinSss = clamp(smoothstep(0.62, 0.85, luma) * (1.0 - hsv.y * 6.0) * 0.55, 0.0, 0.55);
@@ -141,10 +141,18 @@ bool isBotanicalFoliageSurface(vec3 albedo, float metalness, float roughness, ui
     if (isEntityPart || metalness >= 0.14) {
         return false;
     }
-    if ((pbrFlags & (PBR_FLAG_FOLIAGE_TINT | PBR_FLAG_AAA_FOLIAGE_SSS)) != 0u) {
+    if ((pbrFlags & PBR_FLAG_AAA_FOLIAGE_SSS) != 0u) {
         return true;
     }
-    if ((pbrFlags & PBR_FLAG_ALPHA_CUTOUT) == 0u || roughness < 0.20) {
+    // Solid soil blocks like grass_block carry PBR_FLAG_FOLIAGE_TINT WITHOUT PBR_FLAG_ALPHA_CUTOUT:
+    // require ALPHA_CUTOUT so solid grass_block terrain never turns into translucent waxy foliage!
+    if ((pbrFlags & PBR_FLAG_ALPHA_CUTOUT) == 0u) {
+        return false;
+    }
+    if ((pbrFlags & PBR_FLAG_FOLIAGE_TINT) != 0u) {
+        return true;
+    }
+    if (roughness < 0.20) {
         return false;
     }
     float maxC = max(albedo.r, max(albedo.g, albedo.b));
@@ -155,7 +163,7 @@ bool isBotanicalFoliageSurface(vec3 albedo, float metalness, float roughness, ui
     return isGreenish || isVibrantBotanical;
 }
 
-vec3 evaluateOmegaPBR(vec3 N, vec3 T, vec3 B, vec3 V, vec3 L, vec3 albedo, float roughness, float metalness, float edgeMask, uint pbrFlags) {
+vec3 evaluateOmegaPBR(vec3 N, vec3 Ng, vec3 T, vec3 B, vec3 V, vec3 L, vec3 albedo, float roughness, float metalness, float edgeMask, uint pbrFlags) {
     SemanticMaterialWeights sem = classifySemanticMaterial(albedo, roughness, metalness, edgeMask, pbrFlags);
 
     vec3 H = normalize(V + L);
@@ -184,8 +192,9 @@ vec3 evaluateOmegaPBR(vec3 N, vec3 T, vec3 B, vec3 V, vec3 L, vec3 albedo, float
     float lambdaL = NdotV * sqrt((-NdotL * alpha2 + NdotL) * NdotL + alpha2);
     float G = 0.5 / max(lambdaV + lambdaL, 1e-5);
 
-    // Turquin / Fdez-Aguera Multi-Scattering GGX Energy Compensation via Karis analytical DFG
+    // Turquin / Fdez-Aguera Multi-Scattering GGX Energy Compensation + Estevez Bump Shadow Terminator
     vec3 energyComp = jzMultiScatterCompensation(F0, perceptualRoughness, NdotV);
+    float termFix = jzBumpShadowTerminator(Ng, N, L);
     vec3 specular = D * F * G * energyComp;
 
     float fd90 = 0.5 + 2.0 * VdotH * VdotH * perceptualRoughness;
@@ -204,7 +213,7 @@ vec3 evaluateOmegaPBR(vec3 N, vec3 T, vec3 B, vec3 V, vec3 L, vec3 albedo, float
         float D_cc = ccAlpha2 / (PI * ccDenom * ccDenom + 1e-6);
         float F_cc = (0.04 + 0.96 * jzPow5(clamp(1.0 - VdotH, 0.0, 1.0))) * sem.clearcoat;
         float G_cc = 0.25 / max(VdotH * VdotH, 0.08);
-        clearcoatSpec = vec3(D_cc * F_cc * G_cc * NdotL);
+        clearcoatSpec = vec3(D_cc * F_cc * G_cc * NdotL * termFix);
         clearcoatAtten = 1.0 - F_cc * 0.75;
     }
 
@@ -213,15 +222,19 @@ vec3 evaluateOmegaPBR(vec3 N, vec3 T, vec3 B, vec3 V, vec3 L, vec3 albedo, float
 
     vec3 anisoGlare = vec3(0.0);
     if (getAnisoGlareMode() > 0u) {
-        anisoGlare = evaluateCrossAnisotropicGlareBRDF(N, T, B, V, L, albedo, roughness, metalness, 0.008) * 1.35;
+        anisoGlare = evaluateCrossAnisotropicGlareBRDF(N, T, B, V, L, albedo, roughness, metalness, 0.008) * (1.35 * termFix);
     }
 
-    return ((diffuse + specular) * NdotL + sssTerm + foliageTerm + hairTerm + sheenTerm) * clearcoatAtten
+    return ((diffuse + specular) * (NdotL * termFix) + sssTerm + foliageTerm + hairTerm + sheenTerm) * clearcoatAtten
     + clearcoatSpec + anisoGlare;
 }
 
+vec3 evaluateOmegaPBR(vec3 N, vec3 T, vec3 B, vec3 V, vec3 L, vec3 albedo, float roughness, float metalness, float edgeMask, uint pbrFlags) {
+    return evaluateOmegaPBR(N, N, T, B, V, L, albedo, roughness, metalness, edgeMask, pbrFlags);
+}
+
 vec3 evaluateOmegaPBR(vec3 N, vec3 T, vec3 B, vec3 V, vec3 L, vec3 albedo, float roughness, float metalness, float edgeMask) {
-    return evaluateOmegaPBR(N, T, B, V, L, albedo, roughness, metalness, edgeMask, 0u);
+    return evaluateOmegaPBR(N, N, T, B, V, L, albedo, roughness, metalness, edgeMask, 0u);
 }
 
 vec3 evaluateGlassDirectBRDF(vec3 N, vec3 V, vec3 L, float roughness, vec3 glassAlbedo, float glassAlpha) {
@@ -459,7 +472,9 @@ float traceVisibilityRayDist(vec3 origin, vec3 dir, float maxShadowDist, bool fa
 }
 
 float traceVisibilityRay(vec3 origin, vec3 dir, out vec3 outTint) {
-    bool fastOpaque = (prd.bounceIndex > 0u) || (gl_HitTEXT > 16.0);
+    // Keep non-opaque alpha/stained-glass tracing active out to 64m so stained-glass caustics
+    // and dappled foliage shadows never collapse into solid black shadows at mid-range!
+    bool fastOpaque = (prd.bounceIndex > 0u) || (gl_HitTEXT > 64.0);
     float maxShadowDist = (prd.bounceIndex > 0u) ? 48.0 : 96.0;
     return traceVisibilityRayDist(origin, dir, maxShadowDist, fastOpaque, outTint);
 }

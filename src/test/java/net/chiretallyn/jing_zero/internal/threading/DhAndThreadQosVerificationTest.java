@@ -33,8 +33,9 @@ public final class DhAndThreadQosVerificationTest {
         runTest("DH max distance 65535 & clamp/rounding boundaries", DhAndThreadQosVerificationTest::testDhMaxDistance);
         runTest("DH quality level 16 (8x = 32768 polys / 128x128) & 1..15 scaling", DhAndThreadQosVerificationTest::testDhQuality8xScaling);
         runTest("DH ray far plane covers 65535m diagonal", DhAndThreadQosVerificationTest::testShaderFarPlane);
+        runTest("DH quadtree leaves at 65535 blocks & subN=128 geometry", DhAndThreadQosVerificationTest::testQuadtreeAt65535AndSub128);
         runTest("Cross-platform priority/QoS constants & strict tier ordering", DhAndThreadQosVerificationTest::testCrossPlatformQosOrdering);
-        runTest("Live Windows/OS priority application & TBB PHYSICS/DH arenas", DhAndThreadQosVerificationTest::testLiveOsQosAndTbbArenas);
+        runTest("Active arena role guard & live TBB PHYSICS/DH/RENDER arenas", DhAndThreadQosVerificationTest::testLiveOsQosAndTbbArenas);
 
         System.out.println("================================================================================");
         System.out.printf("  RESULT: Passed=%d | Failed=%d%n", passed, failed);
@@ -133,6 +134,51 @@ public final class DhAndThreadQosVerificationTest {
         ss.applyDhHorizonConfig(true, 2048, 1, true, true);
     }
 
+    private static void testQuadtreeAt65535AndSub128() {
+        try {
+            var m = DistantHorizonsEngine.class.getDeclaredMethod(
+                    "buildQuadtreeLeaves",
+                    int.class, int.class, int.class, int.class, int.class,
+                    int.class, int.class, int[].class, int.class);
+            m.setAccessible(true);
+            int[] emptyMask = new int[128 * 128 / 32];
+            @SuppressWarnings("unchecked")
+            java.util.List<?> leaves = (java.util.List<?>) m.invoke(
+                    null, 0, 0, 65535, 16, 4, -64, -64, emptyMask, 1);
+            assertTrue(leaves != null && !leaves.isEmpty(), "65535 quadtree must produce leaves");
+            assertTrue(leaves.size() < 20_000, "65535 quadtree leaf count must stay bounded, got " + leaves.size());
+
+            Class<?> leafCls = leaves.get(0).getClass();
+            var xAcc = leafCls.getDeclaredMethod("x");
+            xAcc.setAccessible(true);
+            var zAcc = leafCls.getDeclaredMethod("z");
+            zAcc.setAccessible(true);
+            var sAcc = leafCls.getDeclaredMethod("size");
+            sAcc.setAccessible(true);
+            var subAcc = leafCls.getDeclaredMethod("subN");
+            subAcc.setAccessible(true);
+
+            int maxReach = 0;
+            int maxSub = 0;
+            for (Object leaf : leaves) {
+                int x = (int) xAcc.invoke(leaf);
+                int z = (int) zAcc.invoke(leaf);
+                int size = (int) sAcc.invoke(leaf);
+                int subN = (int) subAcc.invoke(leaf);
+                assertTrue(size >= 64, "Leaf size >= 64, got " + size);
+                assertTrue(subN >= 4 && subN <= 128, "Leaf subN in [4..128], got " + subN);
+                int reach = Math.max(Math.max(Math.abs(x), Math.abs(x + size)), Math.max(Math.abs(z), Math.abs(z + size)));
+                if (reach > maxReach) maxReach = reach;
+                if (subN > maxSub) maxSub = subN;
+            }
+            assertTrue(maxReach >= 65535, "Leaves must cover full 65535m radius, got maxReach=" + maxReach);
+            assertEquals(128, maxSub, "Inner Q16 64x64 leaves must reach subN=128");
+            System.out.print("(leaves=" + leaves.size() + ", maxReach=" + maxReach + "m, maxSub=" + maxSub + ") ");
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError("Failed to reflect buildQuadtreeLeaves", e);
+        }
+    }
+
     private static void testCrossPlatformQosOrdering() {
         // Invalid Win32 numbers (like 14, 13, 12, 5) MUST be rejected by validator
         assertTrue(!CpuThreadScheduler.isValidWindowsThreadPriority(14), "14 invalid on Win32");
@@ -184,16 +230,28 @@ public final class DhAndThreadQosVerificationTest {
         assertTrue(TbbTaskArena.PHYSICS_ARENA.getAssignedRole() == ThreadRole.PHYSICS_SIMULATION, "PHYSICS_ARENA role");
         assertTrue(TbbTaskArena.DISTANT_HORIZONS_ARENA.getAssignedRole() == ThreadRole.DISTANT_HORIZONS, "DH_ARENA role");
 
-        AtomicInteger counter = new AtomicInteger(0);
-        TbbTaskArena.PHYSICS_ARENA.execute(counter::incrementAndGet);
-        TbbTaskArena.DISTANT_HORIZONS_ARENA.execute(counter::incrementAndGet);
-        assertEquals(2, counter.get(), "Both PHYSICS_ARENA and DISTANT_HORIZONS_ARENA execute tasks");
+        // Verify explicit arena role guard prevents global observer clobbering
+        assertTrue(!CpuThreadScheduler.hasActiveArenaRole(), "No active arena role initially");
+        CpuThreadScheduler.enterArenaRole(ThreadRole.PHYSICS_SIMULATION, true);
+        assertTrue(CpuThreadScheduler.hasActiveArenaRole(), "Active arena role must be set after enter");
+        CpuThreadScheduler.exitArenaRole(true);
+        assertTrue(!CpuThreadScheduler.hasActiveArenaRole(), "Active arena role must clear after exit");
 
-        // Exercise live OS priority/QoS transitions on calling thread and restore neutral
+        AtomicInteger counter = new AtomicInteger(0);
+        TbbTaskArena.PHYSICS_ARENA.execute(() ->
+                net.chiretallyn.jing_zero.threading.TbbParallel.parallelFor(0, 16, i -> counter.incrementAndGet()));
+        TbbTaskArena.DISTANT_HORIZONS_ARENA.execute(() ->
+                net.chiretallyn.jing_zero.threading.TbbParallel.parallelFor(0, 16, i -> counter.incrementAndGet()));
+        assertEquals(32, counter.get(), "Both PHYSICS_ARENA and DISTANT_HORIZONS_ARENA execute parallelFor tasks");
+
+        // Exercise live OS priority/QoS transitions (including pooled-worker guard & adaptive cross-platform helper)
         try {
             CpuThreadScheduler.pinCurrentThreadForRender();
             CpuThreadScheduler.pinCurrentThreadForAudio();
+            CpuThreadScheduler.applyRoleToCurrentThread(ThreadRole.AUDIO_REALTIME, true);
             CpuThreadScheduler.pinCurrentThreadForPhysics();
+            CpuThreadScheduler.applyDynamicOsPriority(ThreadRole.SERVER_TICK_ADAPTIVE, CpuThreadScheduler.WIN_PRIO_ABOVE_NORMAL, true);
+            CpuThreadScheduler.applyDynamicOsPriority(ThreadRole.SERVER_TICK_ADAPTIVE, CpuThreadScheduler.WIN_PRIO_NORMAL, true);
             CpuThreadScheduler.pinCurrentThreadForDistantHorizons();
             CpuThreadScheduler.pinCurrentThreadForBackground();
             CpuThreadScheduler.pinCurrentThreadForIo();

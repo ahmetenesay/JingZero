@@ -329,7 +329,7 @@ public final class VulkanBLAS {
                     int pf = triPbrFlags[t];
                     if ((pf & 1024 /* ALPHA_CUTOUT */) != 0) {
                         cutoutTris++;
-                    } else if ((pf & 2048 /* TRANSLUCENT */) != 0) {
+                    } else if ((pf & (2048 /* TRANSLUCENT */ | 32768 /* CLEARCOAT / DIAMOND */)) != 0) {
                         translucentTris++;
                     } else {
                         opaqueTris++;
@@ -366,7 +366,7 @@ public final class VulkanBLAS {
                                 VkMicromapTriangleEXT.format(mt, (short) Vulkan.VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT());
                                 idxVal = (short) cIdx;
                                 cIdx++;
-                            } else if ((pf & 2048 /* TRANSLUCENT */) != 0) {
+                            } else if ((pf & (2048 /* TRANSLUCENT */ | 32768 /* CLEARCOAT / DIAMOND */)) != 0) {
                                 idxVal = (short) Vulkan.VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_UNKNOWN_OPAQUE_EXT();
                             } else {
                                 idxVal = (short) Vulkan.VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE_EXT();
@@ -718,7 +718,7 @@ public final class VulkanBLAS {
                     triFlags[t] = pf;
                     if ((pf & 1024 /* ALPHA_CUTOUT */) != 0) {
                         cutoutTris++;
-                    } else if ((pf & 2048 /* TRANSLUCENT */) != 0) {
+                    } else if ((pf & (2048 /* TRANSLUCENT */ | 32768 /* CLEARCOAT / DIAMOND */)) != 0) {
                         translucentTris++;
                     } else {
                         opaqueTris++;
@@ -755,7 +755,7 @@ public final class VulkanBLAS {
                                 VkMicromapTriangleEXT.format(mt, (short) Vulkan.VK_OPACITY_MICROMAP_FORMAT_4_STATE_EXT());
                                 idxVal = (short) cIdx;
                                 cIdx++;
-                            } else if ((pf & 2048 /* TRANSLUCENT */) != 0) {
+                            } else if ((pf & (2048 /* TRANSLUCENT */ | 32768 /* CLEARCOAT / DIAMOND */)) != 0) {
                                 idxVal = (short) Vulkan.VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_UNKNOWN_OPAQUE_EXT();
                             } else {
                                 idxVal = (short) Vulkan.VK_OPACITY_MICROMAP_SPECIAL_INDEX_FULLY_OPAQUE_EXT();

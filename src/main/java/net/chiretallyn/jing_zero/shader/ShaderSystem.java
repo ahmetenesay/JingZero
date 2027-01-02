@@ -2686,8 +2686,9 @@ public final class ShaderSystem {
                     if (emit < 3) continue;
                     if (!classifyBlockLightColor(st.getBlock(), emit, spec)) continue;
                     float wx = x + 0.5f, wy = y + 0.5f, wz = z + 0.5f;
-                    // Floor-recessed emitter under a stained-glass block: elevate near top face so shadow rays
-                    // enter the stained glass above without self-clipping the opaque floor lip
+                    // Floor-recessed emitter under a stained-glass block: elevate into the lower stained glass
+                    // block (y + 1.18f) so surrounding floor pixels have positive geomNdl AND shadow rays enter
+                    // the stained glass faces cleanly and transmit vivid colored light in all directions!
                     if (y + 1 < lvl.getMaxBuildHeight()) {
                         npos.set(x, y + 1, z);
                         var above = lvl.getBlockState(npos);
@@ -2699,7 +2700,7 @@ public final class ShaderSystem {
                                             && lvl.getBlockState(npos.set(x, y, z + 1)).canOcclude()
                                             && lvl.getBlockState(npos.set(x, y, z - 1)).canOcclude();
                             if (buriedSides) {
-                                wy = y + 0.96f;
+                                wy = y + 1.18f;
                             }
                         }
                     }
@@ -4303,8 +4304,9 @@ public final class ShaderSystem {
         int camChunkX = ((int) Math.floor(camX)) >> 4;
         int camChunkZ = ((int) Math.floor(camZ)) >> 4;
         var chunkSrc = mc.level.getChunkSource();
-        for (int dcz = -5; dcz <= 5; dcz++) {
-            for (int dcx = -5; dcx <= 5; dcx++) {
+        // Scan +/-12 loaded chunks (~192m horizon; O(blockEntities) per chunk = <0.05ms) so beacons shine from afar!
+        for (int dcz = -12; dcz <= 12; dcz++) {
+            for (int dcx = -12; dcx <= 12; dcx++) {
                 var chunk = chunkSrc.getChunkNow(camChunkX + dcx, camChunkZ + dcz);
                 if (chunk == null) continue;
                 for (var be : chunk.getBlockEntities().values()) {

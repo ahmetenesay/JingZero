@@ -181,7 +181,8 @@ public final class AdaptiveTickPriorityGovernor {
         int desiredWin = getCurrentServerWindowsPriority();
         if (desiredWin != lastAppliedServerWinPrio) {
             lastAppliedServerWinPrio = desiredWin;
-            CpuThreadScheduler.applyDynamicWindowsThreadPriority(desiredWin);
+            CpuThreadScheduler.applyDynamicOsPriority(
+                    CpuThreadScheduler.ThreadRole.SERVER_TICK_ADAPTIVE, desiredWin, /*isPooledWorker=*/false);
             int javaPrio = switch (currentTier.get()) {
                 case NORMAL -> Thread.NORM_PRIORITY;
                 case ELEVATED -> 7;
@@ -206,7 +207,8 @@ public final class AdaptiveTickPriorityGovernor {
         }
         int workerWinPrio = getCurrentWorkerWindowsPriority();
         if (workerWinPrio > CpuThreadScheduler.WIN_PRIO_NORMAL) {
-            CpuThreadScheduler.applyDynamicWindowsThreadPriority(workerWinPrio);
+            CpuThreadScheduler.applyDynamicOsPriority(
+                    CpuThreadScheduler.ThreadRole.SERVER_TICK_ADAPTIVE, workerWinPrio, /*isPooledWorker=*/true);
             return true;
         }
         return false;
@@ -217,7 +219,8 @@ public final class AdaptiveTickPriorityGovernor {
      */
     public void exitParallelTickWorker(boolean wasBoosted) {
         if (wasBoosted) {
-            CpuThreadScheduler.applyDynamicWindowsThreadPriority(CpuThreadScheduler.WIN_PRIO_NORMAL);
+            CpuThreadScheduler.applyDynamicOsPriority(
+                    CpuThreadScheduler.ThreadRole.SERVER_TICK_ADAPTIVE, CpuThreadScheduler.WIN_PRIO_NORMAL, /*isPooledWorker=*/true);
         }
     }
 

@@ -92,6 +92,7 @@ void sampleShadowSurface(GeometryInstanceRecord rec, inout uint effFlags, out ve
 
     uint sliceId = resolveDirectionalFaceSlice(geomNormal16, rec);
     if ((effFlags & PBR_FLAG_HAS_5CH_ARRAY) != 0u) {
+        vec2 uvScale = getSliceUvScale(sliceId);
         bool isEntityCutout = ((effFlags & PBR_FLAG_IS_ENTITY_PART) != 0u)
                            && ((effFlags & PBR_FLAG_ALPHA_CUTOUT) != 0u);
         if (isEntityCutout) {
@@ -99,14 +100,15 @@ void sampleShadowSurface(GeometryInstanceRecord rec, inout uint effFlags, out ve
             int maxMip = max(0, textureQueryLevels(BlockTextures) - 1);
             int activeMip = clamp(int(round(getBaseTextureMip())), 0, maxMip);
             ivec2 dim = max(textureSize(BlockTextures, activeMip).xy, ivec2(1));
-            ivec2 px = clamp(ivec2(floor(safeUv * vec2(dim))), ivec2(0), dim - ivec2(1));
+            ivec2 subDim = max(ivec2(round(vec2(dim) * uvScale)), ivec2(1));
+            ivec2 px = clamp(ivec2(floor(safeUv * vec2(subDim))), ivec2(0), subDim - ivec2(1));
             texSample = texelFetch(BlockTextures, ivec3(px, int(sliceId)), activeMip);
             isAlreadyLinear = true;
             return;
         }
         float baseMip = getBaseTextureMip();
         float sLod = clamp(log2(max(1.0, gl_HitTEXT * 0.08)) + baseMip, baseMip, 6.0);
-        texSample = textureLod(BlockTextures, vec3(uv, float(sliceId)), sLod);
+        texSample = textureLod(BlockTextures, vec3(uv * uvScale, float(sliceId)), sLod);
         isAlreadyLinear = true;
     } else {
         texSample = textureLod(globalTextures[nonuniformEXT(min(sliceId, 4095u))], uv, 0.0);
@@ -127,6 +129,16 @@ void main() {
     if ((effFlags & PBR_FLAG_NETHER_PORTAL_MASK) == PBR_FLAG_NETHER_PORTAL_MASK && (effFlags & PBR_FLAG_IS_ENTITY_PART) == 0u) {
         // Nether Portal dimensional curtain transmits vivid amethyst-violet light cleanly!
         shadowPrd.shadowColorTint = toFp16Unit3(vec3(shadowPrd.shadowColorTint) * vec3(0.76, 0.24, 1.00) * 0.88);
+        ignoreIntersectionEXT;
+    } else if ((effFlags & PBR_FLAG_CLEARCOAT) != 0u && (effFlags & PBR_FLAG_IS_ENTITY_PART) == 0u) {
+        // IMPORTANT: Check transparent optical crystals (Diamond Block, PBR_FLAG_CLEARCOAT) BEFORE generic
+        // PBR_FLAG_TRANSLUCENT because macroCol.translucentBlas() carries instance-level PBR_FLAG_TRANSLUCENT!
+        vec3 crystalCol = (isAlreadyLinear ? max(texSample.rgb, vec3(0.0)) : jzSrgbToLinear(texSample.rgb)) * vertexTint;
+        float maxD = max(crystalCol.r, max(crystalCol.g, crystalCol.b));
+        vec3 crystalHue = clamp(crystalCol / max(maxD, 0.12), vec3(0.28, 0.68, 0.80), vec3(1.0));
+        // Diamond high IOR (2.417) reflects ~17% per surface -> ~82% sparkling aquamarine caustic transmission per face
+        vec3 diamondTint = mix(vec3(0.68, 0.94, 1.0), crystalHue, 0.45) * 0.84;
+        shadowPrd.shadowColorTint = toFp16Unit3(vec3(shadowPrd.shadowColorTint) * diamondTint);
         ignoreIntersectionEXT;
     } else if ((effFlags & PBR_FLAG_TRANSLUCENT) != 0u) {
         // Real Exponential Beer-Lambert Spectral Light Transmission through stained glass, glass panes & water!
@@ -164,15 +176,6 @@ void main() {
             tintMul = mix(vec3(1.0), targetTint, smokeAmt);
         }
         shadowPrd.shadowColorTint = toFp16Unit3(vec3(shadowPrd.shadowColorTint) * tintMul);
-        ignoreIntersectionEXT;
-    } else if ((effFlags & PBR_FLAG_CLEARCOAT) != 0u && (effFlags & PBR_FLAG_IS_ENTITY_PART) == 0u) {
-        // Transparent crystalline dielectric (Diamond Block): passes sparkling aquamarine-prismatic caustics!
-        vec3 crystalCol = (isAlreadyLinear ? max(texSample.rgb, vec3(0.0)) : jzSrgbToLinear(texSample.rgb)) * vertexTint;
-        float maxD = max(crystalCol.r, max(crystalCol.g, crystalCol.b));
-        vec3 crystalHue = clamp(crystalCol / max(maxD, 0.12), vec3(0.28, 0.68, 0.80), vec3(1.0));
-        // Diamond high IOR (2.417) reflects ~17% per surface -> ~76% crystalline caustic transmission per face
-        vec3 diamondTint = mix(vec3(0.68, 0.94, 1.0), crystalHue, 0.45) * 0.82;
-        shadowPrd.shadowColorTint = toFp16Unit3(vec3(shadowPrd.shadowColorTint) * diamondTint);
         ignoreIntersectionEXT;
     } else if ((effFlags & PBR_FLAG_ALPHA_CUTOUT) != 0u) {
         float cutoff = ((effFlags & PBR_FLAG_IS_ENTITY_PART) != 0u) ? 0.12 : 0.5;

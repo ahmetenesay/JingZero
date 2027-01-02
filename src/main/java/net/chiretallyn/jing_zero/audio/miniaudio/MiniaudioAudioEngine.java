@@ -30,7 +30,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
@@ -91,7 +90,7 @@ public final class MiniaudioAudioEngine {
     private volatile float appliedSpeedOfSound = 343.0f;
 
     // Live audio-thread telemetry (written atomically from onProcess callback, zero allocation)
-    private final AtomicBoolean audioThreadPinned = new AtomicBoolean(false);
+    private final AtomicLong pinnedAudioThreadId = new AtomicLong(-1L);
     private volatile float lastMasterPeakLinear = 0.0f;
     private volatile float lastMasterRmsLinear = 0.0f;
 
@@ -263,10 +262,14 @@ public final class MiniaudioAudioEngine {
      * limiting ({@code <= 0.99f}) and live RMS / Peak telemetry right inside Miniaudio's mix buffer.
      */
     private MemorySegment createMasterProcessCallback(Arena arena) {
-        this.audioThreadPinned.set(false);
+        this.pinnedAudioThreadId.set(-1L);
         return ma_engine_process_proc.allocate((pUserData, pFramesOut, frameCount) -> {
-            if (!this.offlineNoDevice && !this.audioThreadPinned.get() && this.audioThreadPinned.compareAndSet(false, true)) {
-                net.chiretallyn.jing_zero.threading.CpuThreadScheduler.pinCurrentThreadForAudio();
+            if (!this.offlineNoDevice) {
+                long tid = Thread.currentThread().threadId();
+                if (this.pinnedAudioThreadId.get() != tid) {
+                    this.pinnedAudioThreadId.set(tid);
+                    net.chiretallyn.jing_zero.threading.CpuThreadScheduler.pinCurrentThreadForAudio();
+                }
             }
             if (pFramesOut == null || pFramesOut.equals(MemorySegment.NULL) || frameCount <= 0L) return;
             int ch = this.channels;

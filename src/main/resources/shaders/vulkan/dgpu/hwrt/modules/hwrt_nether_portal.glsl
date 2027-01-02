@@ -16,9 +16,14 @@
 #ifndef JING_HWRT_NETHER_PORTAL_GLSL
 #define JING_HWRT_NETHER_PORTAL_GLSL
 
-// 9-tap hardware-accelerated Catmull-Rom bicubic interpolation (MJP / GPU Gems 2):
-// eliminates pixel staircase & smoothly interpolates across neighboring texels!
-vec4 jzSamplePortalCatmullRom(vec2 uv, float layer, vec2 texSize, vec2 invTexSize) {
+// Mip-aware 9-tap hardware-accelerated Catmull-Rom bicubic interpolation (MJP / GPU Gems 2):
+// eliminates pixel staircase & smoothly interpolates across neighboring texels without mid-range mip-0 aliasing!
+vec4 jzSamplePortalCatmullRom(vec2 uv, float layer, float lodLevel) {
+    int iLod = clamp(int(floor(lodLevel)), 0, max(0, textureQueryLevels(netherPortalFrames) - 1));
+    vec2 texSize = vec2(max(textureSize(netherPortalFrames, iLod).xy, ivec2(1)));
+    vec2 invTexSize = 1.0 / texSize;
+    float fLod = float(iLod);
+
     vec2 samplePos = uv * texSize;
     vec2 texPos1 = floor(samplePos - 0.5) + 0.5;
     vec2 f = samplePos - texPos1;
@@ -36,49 +41,61 @@ vec4 jzSamplePortalCatmullRom(vec2 uv, float layer, vec2 texSize, vec2 invTexSiz
     vec2 texPos12 = (texPos1 + offset12) * invTexSize;
 
     vec4 res = vec4(0.0);
-    res += textureLod(netherPortalFrames, vec3(texPos0.x, texPos0.y, layer), 0.0) * (w0.x * w0.y);
-    res += textureLod(netherPortalFrames, vec3(texPos12.x, texPos0.y, layer), 0.0) * (w12.x * w0.y);
-    res += textureLod(netherPortalFrames, vec3(texPos3.x, texPos0.y, layer), 0.0) * (w3.x * w0.y);
+    res += textureLod(netherPortalFrames, vec3(texPos0.x, texPos0.y, layer), fLod) * (w0.x * w0.y);
+    res += textureLod(netherPortalFrames, vec3(texPos12.x, texPos0.y, layer), fLod) * (w12.x * w0.y);
+    res += textureLod(netherPortalFrames, vec3(texPos3.x, texPos0.y, layer), fLod) * (w3.x * w0.y);
 
-    res += textureLod(netherPortalFrames, vec3(texPos0.x, texPos12.y, layer), 0.0) * (w0.x * w12.y);
-    res += textureLod(netherPortalFrames, vec3(texPos12.x, texPos12.y, layer), 0.0) * (w12.x * w12.y);
-    res += textureLod(netherPortalFrames, vec3(texPos3.x, texPos12.y, layer), 0.0) * (w3.x * w12.y);
+    res += textureLod(netherPortalFrames, vec3(texPos0.x, texPos12.y, layer), fLod) * (w0.x * w12.y);
+    res += textureLod(netherPortalFrames, vec3(texPos12.x, texPos12.y, layer), fLod) * (w12.x * w12.y);
+    res += textureLod(netherPortalFrames, vec3(texPos3.x, texPos12.y, layer), fLod) * (w3.x * w12.y);
 
-    res += textureLod(netherPortalFrames, vec3(texPos0.x, texPos3.y, layer), 0.0) * (w0.x * w3.y);
-    res += textureLod(netherPortalFrames, vec3(texPos12.x, texPos3.y, layer), 0.0) * (w12.x * w3.y);
-    res += textureLod(netherPortalFrames, vec3(texPos3.x, texPos3.y, layer), 0.0) * (w3.x * w3.y);
+    res += textureLod(netherPortalFrames, vec3(texPos0.x, texPos3.y, layer), fLod) * (w0.x * w3.y);
+    res += textureLod(netherPortalFrames, vec3(texPos12.x, texPos3.y, layer), fLod) * (w12.x * w3.y);
+    res += textureLod(netherPortalFrames, vec3(texPos3.x, texPos3.y, layer), fLod) * (w3.x * w3.y);
 
     return max(res, vec4(0.0));
 }
 
-float jzPortalFrameLuma(vec2 uv, float layer) {
-    vec3 c = textureLod(netherPortalFrames, vec3(uv, layer), 0.0).rgb;
+float jzPortalFrameLumaLod(vec2 uv, float layer, float lodLevel) {
+    vec3 c = textureLod(netherPortalFrames, vec3(uv, layer), lodLevel).rgb;
     return dot(c, LUMA_WEIGHTS);
 }
 
-// Real-time 3x3 Lucas-Kanade Structure-Tensor Cross-Pixel Optical Flow estimator:
-// computes the local UV displacement vector carrying pixel energy from frame f0 -> f1!
-vec2 jzEstimatePortalOpticalFlow(vec2 uv, float f0, float f1, vec2 invTexSize) {
-    // 2.5-texel stencil captures coherent swirl motion across 512x512 upscaled frames
-    vec2 hStep = max(invTexSize * 2.5, vec2(0.0045));
+// Prefiltered 3x3 Lucas-Kanade Structure-Tensor Cross-Pixel Optical Flow estimator:
+// Evaluates on Lanczos4 mip 2 (256x256, naturally Gaussian-prefiltered so derivatives have zero mip-0 aliasing!)
+// using a shared 5x5 grid with 21 unique sample sites (42 fast L1-cached fetches vs 54 scattered mip-0 fetches!).
+vec2 jzEstimatePortalOpticalFlow(vec2 uv, float f0, float f1) {
+    int maxLvl = max(0, textureQueryLevels(netherPortalFrames) - 1);
+    float flowLod = float(min(2, maxLvl));
+    vec2 flowTexSize = vec2(max(textureSize(netherPortalFrames, int(flowLod)).xy, ivec2(16)));
+    vec2 hStep = max(1.5 / flowTexSize, vec2(0.0055));
+
+    // Shared 5x5 stencil cache: only 21 cells needed (corners of 5x5 unused by inner 3x3 central diffs)
+    float mAvg[25];
+    float dTime[9];
+    for (int gy = -2; gy <= 2; ++gy) {
+        for (int gx = -2; gx <= 2; ++gx) {
+            if (abs(gx) == 2 && abs(gy) == 2) continue;
+            vec2 p = uv + vec2(float(gx), float(gy)) * hStep;
+            float l0 = jzPortalFrameLumaLod(p, f0, flowLod);
+            float l1 = jzPortalFrameLumaLod(p, f1, flowLod);
+            int idx5 = (gy + 2) * 5 + (gx + 2);
+            mAvg[idx5] = 0.5 * (l0 + l1);
+            if (abs(gx) <= 1 && abs(gy) <= 1) {
+                dTime[(gy + 1) * 3 + (gx + 1)] = l1 - l0;
+            }
+        }
+    }
+
     float a11 = 0.0, a12 = 0.0, a22 = 0.0;
     float b1 = 0.0, b2 = 0.0;
-
     for (int oy = -1; oy <= 1; ++oy) {
         for (int ox = -1; ox <= 1; ++ox) {
-            vec2 p = uv + vec2(float(ox), float(oy)) * hStep;
-            float l0 = jzPortalFrameLuma(p, f0);
-            float l1 = jzPortalFrameLuma(p, f1);
-            float It = l1 - l0;
-
-            float lxP = 0.5 * (jzPortalFrameLuma(p + vec2(hStep.x, 0.0), f0) + jzPortalFrameLuma(p + vec2(hStep.x, 0.0), f1));
-            float lxM = 0.5 * (jzPortalFrameLuma(p - vec2(hStep.x, 0.0), f0) + jzPortalFrameLuma(p - vec2(hStep.x, 0.0), f1));
-            float lyP = 0.5 * (jzPortalFrameLuma(p + vec2(0.0, hStep.y), f0) + jzPortalFrameLuma(p + vec2(0.0, hStep.y), f1));
-            float lyM = 0.5 * (jzPortalFrameLuma(p - vec2(0.0, hStep.y), f0) + jzPortalFrameLuma(p - vec2(0.0, hStep.y), f1));
-
-            float Ix = (lxP - lxM) * 0.5;
-            float Iy = (lyP - lyM) * 0.5;
-
+            int cx = ox + 2;
+            int cy = oy + 2;
+            float Ix = (mAvg[cy * 5 + (cx + 1)] - mAvg[cy * 5 + (cx - 1)]) * 0.5;
+            float Iy = (mAvg[(cy + 1) * 5 + cx] - mAvg[(cy - 1) * 5 + cx]) * 0.5;
+            float It = dTime[(oy + 1) * 3 + (ox + 1)];
             a11 += Ix * Ix;
             a12 += Ix * Iy;
             a22 += Iy * Iy;
@@ -88,7 +105,7 @@ vec2 jzEstimatePortalOpticalFlow(vec2 uv, float f0, float f1, vec2 invTexSize) {
     }
 
     // Tikhonov regularization suppresses noise in flat regions while preserving clean swirl motion
-    const float reg = 0.012;
+    const float reg = 0.010;
     a11 += reg;
     a22 += reg;
     float det = a11 * a22 - a12 * a12;
@@ -101,7 +118,7 @@ vec2 jzEstimatePortalOpticalFlow(vec2 uv, float f0, float f1, vec2 invTexSize) {
         );
     }
     vec2 flowUv = flowUnits * hStep;
-    float maxDisp = 0.026; // Clamp smoothly within +/- ~13 texels per frame transition
+    float maxDisp = 0.028; // Clamp smoothly within +/- ~28 texels per frame transition
     float flowLen = length(flowUv);
     if (flowLen > maxDisp) {
         flowUv *= (maxDisp / flowLen);
@@ -112,8 +129,6 @@ vec2 jzEstimatePortalOpticalFlow(vec2 uv, float f0, float f1, vec2 invTexSize) {
 // Evaluates bidirectional motion-compensated Catmull-Rom cross-pixel interpolated portal frame
 vec4 jzSamplePortalOpticalFlowFrame(vec2 uv, float phaseFrames, ivec3 texDims, float hitDist, bool fullOpticalFlow) {
     float nFrames = float(max(texDims.z, 1));
-    vec2 texSize = vec2(max(texDims.xy, ivec2(1)));
-    vec2 invTexSize = 1.0 / texSize;
 
     float wrapped = mod(phaseFrames, nFrames);
     float f0 = floor(wrapped);
@@ -129,19 +144,19 @@ vec4 jzSamplePortalOpticalFlowFrame(vec2 uv, float phaseFrames, ivec3 texDims, f
         return vec4(mix(vec3(0.16, 0.02, 0.34), vec3(0.86, 0.24, 1.00), v), 0.78);
     }
 
-    float distLod = clamp(log2(max(1.0, hitDist * 0.12)), 0.0, 4.0);
-    bool useNearBicubic = fullOpticalFlow && (hitDist < 22.0);
+    float distLod = clamp(log2(max(1.0, hitDist * 0.14)), 0.0, 4.0);
+    bool useNearBicubic = fullOpticalFlow && (hitDist < 20.0);
     vec2 flow = (fullOpticalFlow && hitDist < 48.0)
-    ? jzEstimatePortalOpticalFlow(uv, f0, f1, invTexSize)
+    ? jzEstimatePortalOpticalFlow(uv, f0, f1)
     : vec2(0.0);
     vec2 uv0 = uv - flow * smoothFrac;
     vec2 uv1 = uv + flow * (1.0 - smoothFrac);
 
     vec4 c0 = useNearBicubic
-    ? jzSamplePortalCatmullRom(uv0, f0, texSize, invTexSize)
+    ? jzSamplePortalCatmullRom(uv0, f0, distLod)
     : textureLod(netherPortalFrames, vec3(uv0, f0), distLod);
     vec4 c1 = useNearBicubic
-    ? jzSamplePortalCatmullRom(uv1, f1, texSize, invTexSize)
+    ? jzSamplePortalCatmullRom(uv1, f1, distLod)
     : textureLod(netherPortalFrames, vec3(uv1, f1), distLod);
 
     return mix(c0, c1, smoothFrac);

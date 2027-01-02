@@ -1102,15 +1102,56 @@ public final class DhWorldSampler {
         byte firstFlag = 0;
         int validCells = 0;
 
+        int prevSz = Integer.MIN_VALUE;
         for (int gz = 0; gz < subN; gz++) {
             int z0 = originZ + (gz * sizeBlocks) / subN;
             int z1 = originZ + ((gz + 1) * sizeBlocks) / subN;
             int sz = (z0 + z1) >> 1;
+            boolean sameRowAsPrev = (gz > 0 && sz == prevSz);
+            if (sameRowAsPrev) {
+                // When subN > sizeBlocks (e.g. 128x128 on 64x64 macro-chunk), adjacent rows share identical
+                // integer block Z coordinates — copy the previous row instead of resampling ChunkGenerator!
+                int dstBase = gz * subN;
+                int srcBase = (gz - 1) * subN;
+                System.arraycopy(cellTopY, srcBase, cellTopY, dstBase, subN);
+                System.arraycopy(cellWaterY, srcBase, cellWaterY, dstBase, subN);
+                System.arraycopy(cellSolidId, srcBase, cellSolidId, dstBase, subN);
+                System.arraycopy(cellFluidId, srcBase, cellFluidId, dstBase, subN);
+                System.arraycopy(cellColorRgba, srcBase, cellColorRgba, dstBase, subN);
+                System.arraycopy(cellWaterRgba, srcBase, cellWaterRgba, dstBase, subN);
+                System.arraycopy(cellCanopy, srcBase, cellCanopy, dstBase, subN);
+                System.arraycopy(cellFlags, srcBase, cellFlags, dstBase, subN);
+                for (int gx = 0; gx < subN; gx++) {
+                    if ((cellFlags[dstBase + gx] & FLAG_VALID) != 0) {
+                        validCells++;
+                    }
+                }
+                continue;
+            }
+            prevSz = sz;
+            int prevSx = Integer.MIN_VALUE;
             for (int gx = 0; gx < subN; gx++) {
                 int x0 = originX + (gx * sizeBlocks) / subN;
                 int x1 = originX + ((gx + 1) * sizeBlocks) / subN;
                 int sx = (x0 + x1) >> 1;
                 int idx = gz * subN + gx;
+
+                if (gx > 0 && sx == prevSx) {
+                    int prevIdx = idx - 1;
+                    cellTopY[idx] = cellTopY[prevIdx];
+                    cellWaterY[idx] = cellWaterY[prevIdx];
+                    cellSolidId[idx] = cellSolidId[prevIdx];
+                    cellFluidId[idx] = cellFluidId[prevIdx];
+                    cellColorRgba[idx] = cellColorRgba[prevIdx];
+                    cellWaterRgba[idx] = cellWaterRgba[prevIdx];
+                    cellCanopy[idx] = cellCanopy[prevIdx];
+                    cellFlags[idx] = cellFlags[prevIdx];
+                    if ((cellFlags[idx] & FLAG_VALID) != 0) {
+                        validCells++;
+                    }
+                    continue;
+                }
+                prevSx = sx;
 
                 sampleColumn(ctx, sx, sz, sample);
                 if (!sample.valid) {

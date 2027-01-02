@@ -164,23 +164,29 @@ public final class TbbTaskArena implements AutoCloseable {
                 obs = new TbbObserver(
                         handle,
                         isWorker -> {
-                            // Keep pooled TBB workers strictly out of MMCSS / TIME_CRITICAL:
-                            // external Render Thread callers entering RENDER_ARENA get RENDER_GRAPHICS,
-                            // while native TBB workers apply their arena's exact OS QoS/priority tier
-                            // (with RENDER/COMPUTE workers using HighQoS + LOWEST (-2) to keep OS responsive).
+                            // Keep pooled TBB workers strictly out of MMCSS / TIME_CRITICAL and guard against
+                            // global fallback observers clobbering arena-scoped roles:
+                            // - external Render Thread callers entering RENDER_ARENA get full RENDER_GRAPHICS (+2 + MMCSS)
+                            // - pooled TBB workers in RENDER_ARENA keep soft P-core CPU Sets + HighQoS at LOWEST (-2)
+                            // - pooled TBB workers in COMPUTE_ARENA run full P+E compute cores + HighQoS at LOWEST (-2)
+                            // - pooled TBB workers in all other arenas apply their exact role with isPooledWorker=true
+                            //   (preventing MMCSS leaks in AUDIO_ARENA and irreversible Linux nice ratcheting in DH/BG/IO).
+                            CpuThreadScheduler.enterArenaRole(role, isWorker);
                             if (isWorker) {
-                                if (role == CpuThreadScheduler.ThreadRole.RENDER_GRAPHICS
-                                        || role == CpuThreadScheduler.ThreadRole.COMPUTE_PARALLEL) {
+                                if (role == CpuThreadScheduler.ThreadRole.RENDER_GRAPHICS) {
+                                    CpuThreadScheduler.applyTbbWorkerRoleYielding(role, CpuThreadScheduler.WIN_PRIO_LOWEST);
+                                } else if (role == CpuThreadScheduler.ThreadRole.COMPUTE_PARALLEL) {
                                     CpuThreadScheduler.applyTbbWorkerMaxThroughputYieldingRole();
                                 } else {
-                                    CpuThreadScheduler.applyRoleToCurrentThread(role);
+                                    CpuThreadScheduler.applyRoleToCurrentThread(role, /*isPooledWorker=*/true);
                                 }
                             } else if (role == CpuThreadScheduler.ThreadRole.RENDER_GRAPHICS) {
-                                CpuThreadScheduler.applyRoleToCurrentThread(role);
+                                CpuThreadScheduler.applyRoleToCurrentThread(role, /*isPooledWorker=*/false);
                             }
                         },
                         isWorker -> {
-                            // COMPUTE_PARALLEL is already HighQoS + Normal priority + full compute tile;
+                            CpuThreadScheduler.exitArenaRole(isWorker);
+                            // COMPUTE_PARALLEL is already HighQoS + LOWEST (-2) + full compute tile;
                             // skipping reset on exit avoids ping-ponging kernel syscalls when TBB workers
                             // rapidly re-enter COMPUTE_ARENA across chunk/mesh bursts!
                             if (isWorker && role != CpuThreadScheduler.ThreadRole.COMPUTE_PARALLEL) {

@@ -80,7 +80,12 @@ public final class CpuThreadScheduler {
     private static final MethodHandle MH_LINUX_SCHED_SETAFFINITY;
     private static final MethodHandle MH_LINUX_SCHED_GETCPU;
     private static final MethodHandle MH_LINUX_GETTID;
+    private static final MethodHandle MH_LINUX_GETPRIORITY;
     private static final MethodHandle MH_LINUX_SETPRIORITY;
+    // 0 = unknown, 1 = CAP_SYS_NICE / RLIMIT_NICE allows lowering nice, -1 = unprivileged (raising nice is irreversible!)
+    private static final java.util.concurrent.atomic.AtomicInteger LINUX_NICE_LOWER_CAPABILITY =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+    private static final ThreadLocal<ThreadRole> ACTIVE_ARENA_ROLE = new ThreadLocal<>();
     // Persistent TBB-allocated native arrays for zero-alloc per-thread CPU Set & QoS structs
     private static final Arena SCHED_ARENA = TbbArena.ofShared();
     private static final MemorySegment HIGH_QOS_STATE;
@@ -144,9 +149,6 @@ public final class CpuThreadScheduler {
     public static void setPreferTbbBindMode(boolean enabled) {
         PREFER_TBBBIND_MODE = enabled;
     }
-    private static final ThreadLocal<int[]> LINUX_LAST_NICE =
-            ThreadLocal.withInitial(() -> new int[]{Integer.MIN_VALUE});
-
     private CpuThreadScheduler() {
     }
 
@@ -156,122 +158,9 @@ public final class CpuThreadScheduler {
         MemorySegment.copy(arr, 0, seg, ValueLayout.JAVA_INT, 0L, arr.length);
         return seg;
     }
-
-    static {
-        Linker linker = Linker.nativeLinker();
-        Linker.Option critical = Linker.Option.critical(false);
-
-        MethodHandle getProc = null, getThr = null, setProcInfo = null, setThrInfo = null;
-        MethodHandle setCpuSets = null, setAffMask = null, setPrio = null, getPrio = null, getCurCpu = null;
-        MethodHandle linuxSetAff = null, linuxGetCpu = null, linuxGetTid = null, linuxSetPrio = null;
-
-        if (IS_WINDOWS) {
-            try {
-                SymbolLookup k32 = SymbolLookup.libraryLookup("kernel32", Arena.global());
-                getProc = k32.find("GetCurrentProcess").map(a -> linker.downcallHandle(
-                        a, FunctionDescriptor.of(ValueLayout.JAVA_LONG), critical)).orElse(null);
-                getThr = k32.find("GetCurrentThread").map(a -> linker.downcallHandle(
-                        a, FunctionDescriptor.of(ValueLayout.JAVA_LONG), critical)).orElse(null);
-                setProcInfo = k32.find("SetProcessInformation").map(a -> linker.downcallHandle(
-                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                                ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT),
-                        critical)).orElse(null);
-                setThrInfo = k32.find("SetThreadInformation").map(a -> linker.downcallHandle(
-                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                                ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT),
-                        critical)).orElse(null);
-                setCpuSets = k32.find("SetThreadSelectedCpuSets").map(a -> linker.downcallHandle(
-                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                                ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT),
-                        critical)).orElse(null);
-                setAffMask = k32.find("SetThreadAffinityMask").map(a -> linker.downcallHandle(
-                        a, FunctionDescriptor.of(ValueLayout.JAVA_LONG,
-                                ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG),
-                        critical)).orElse(null);
-                setPrio = k32.find("SetThreadPriority").map(a -> linker.downcallHandle(
-                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                                ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT),
-                        critical)).orElse(null);
-                getPrio = k32.find("GetThreadPriority").map(a -> linker.downcallHandle(
-                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG),
-                        critical)).orElse(null);
-                getCurCpu = k32.find("GetCurrentProcessorNumber").map(a -> linker.downcallHandle(
-                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT), critical)).orElse(null);
-            } catch (Throwable t) {
-                LOGGER.debug("[CpuThreadScheduler] Windows kernel32 bind fallback: {}", t.getMessage());
-            }
-        } else if (IS_LINUX) {
-            try {
-                SymbolLookup libc = linker.defaultLookup();
-                linuxSetAff = libc.find("sched_setaffinity").map(a -> linker.downcallHandle(
-                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                                ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG),
-                        critical)).orElse(null);
-                linuxGetCpu = libc.find("sched_getcpu").map(a -> linker.downcallHandle(
-                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT), critical)).orElse(null);
-                linuxGetTid = libc.find("gettid").map(a -> linker.downcallHandle(
-                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT), critical)).orElse(null);
-                linuxSetPrio = libc.find("setpriority").map(a -> linker.downcallHandle(
-                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT,
-                                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
-                        critical)).orElse(null);
-            } catch (Throwable t) {
-                LOGGER.debug("[CpuThreadScheduler] Linux libc bind fallback: {}", t.getMessage());
-            }
-        }
-
-        MH_GET_CURRENT_PROCESS = getProc;
-        MH_GET_CURRENT_THREAD = getThr;
-        MH_SET_PROCESS_INFO = setProcInfo;
-        MH_SET_THREAD_INFO = setThrInfo;
-        MH_SET_THREAD_SELECTED_CPU_SETS = setCpuSets;
-        MH_SET_THREAD_AFFINITY_MASK = setAffMask;
-        MH_SET_THREAD_PRIORITY = setPrio;
-        MH_GET_THREAD_PRIORITY = getPrio;
-        MH_GET_CURRENT_PROCESSOR_NUMBER = getCurCpu;
-        MH_LINUX_SCHED_SETAFFINITY = linuxSetAff;
-        MH_LINUX_SCHED_GETCPU = linuxGetCpu;
-        MH_LINUX_GETTID = linuxGetTid;
-        MH_LINUX_SETPRIORITY = linuxSetPrio;
-
-        // Pre-build PowerThrottling structs (12 bytes each: DWORD Version, DWORD ControlMask, DWORD StateMask)
-        HIGH_QOS_STATE = SCHED_ARENA.allocate(16L, 8L);
-        HIGH_QOS_STATE.set(ValueLayout.JAVA_INT, 0L, POWER_THROTTLING_CURRENT_VERSION);
-        HIGH_QOS_STATE.set(ValueLayout.JAVA_INT, 4L, POWER_THROTTLING_EXECUTION_SPEED);
-        HIGH_QOS_STATE.set(ValueLayout.JAVA_INT, 8L, 0); // StateMask = 0 => Disable EcoQoS (HighQoS -> P-Cores!)
-
-        ECO_QOS_STATE = SCHED_ARENA.allocate(16L, 8L);
-        ECO_QOS_STATE.set(ValueLayout.JAVA_INT, 0L, POWER_THROTTLING_CURRENT_VERSION);
-        ECO_QOS_STATE.set(ValueLayout.JAVA_INT, 4L, POWER_THROTTLING_EXECUTION_SPEED);
-        ECO_QOS_STATE.set(ValueLayout.JAVA_INT, 8L, POWER_THROTTLING_EXECUTION_SPEED); // StateMask = 1 => EcoQoS (E/LP-E!)
-
-        // Compute architecture-tuned affinity masks & Windows CPU Set arrays across ALL 6 CPU types!
-        CpuArchitecture.Type arch = CpuArchitecture.getArchitectureType();
-        boolean dualVcache = CpuArchitecture.isDualCcdX3d() || CpuArchitecture.isAsymmetricBllc();
-
-        MASK_RENDER = resolveMaskForRole(arch, dualVcache, ThreadRole.RENDER_GRAPHICS);
-        MASK_AUDIO = resolveMaskForRole(arch, dualVcache, ThreadRole.AUDIO_REALTIME);
-        MASK_COMPUTE = resolveMaskForRole(arch, dualVcache, ThreadRole.COMPUTE_PARALLEL);
-        MASK_BACKGROUND = resolveMaskForRole(arch, dualVcache, ThreadRole.BACKGROUND_WORKER);
-        MASK_IO = resolveMaskForRole(arch, dualVcache, ThreadRole.IO_LOW_POWER);
-
-        int[] renderSets = resolveCpuSetsForRole(arch, dualVcache, ThreadRole.RENDER_GRAPHICS);
-        int[] audioSets = resolveCpuSetsForRole(arch, dualVcache, ThreadRole.AUDIO_REALTIME);
-        int[] computeSets = resolveCpuSetsForRole(arch, dualVcache, ThreadRole.COMPUTE_PARALLEL);
-        int[] bgSets = resolveCpuSetsForRole(arch, dualVcache, ThreadRole.BACKGROUND_WORKER);
-        int[] ioSets = resolveCpuSetsForRole(arch, dualVcache, ThreadRole.IO_LOW_POWER);
-
-        CPU_SETS_RENDER = copyIntArrayToNative(renderSets);
-        CPU_SETS_RENDER_LEN = renderSets.length;
-        CPU_SETS_AUDIO = copyIntArrayToNative(audioSets);
-        CPU_SETS_AUDIO_LEN = audioSets.length;
-        CPU_SETS_COMPUTE = copyIntArrayToNative(computeSets);
-        CPU_SETS_COMPUTE_LEN = computeSets.length;
-        CPU_SETS_BACKGROUND = copyIntArrayToNative(bgSets);
-        CPU_SETS_BACKGROUND_LEN = bgSets.length;
-        CPU_SETS_IO = copyIntArrayToNative(ioSets);
-        CPU_SETS_IO_LEN = ioSets.length;
-    }
+    // Tracks [lastConfirmedNice, lastAttemptedFailedNice] per thread so we never lie about nice or spam EACCES syscalls
+    private static final ThreadLocal<int[]> LINUX_NICE_STATE =
+            ThreadLocal.withInitial(() -> new int[]{Integer.MIN_VALUE, Integer.MIN_VALUE});
 
     private static long resolveMaskForRole(CpuArchitecture.Type arch, boolean dualVcache, ThreadRole role) {
         long pPrim = CpuArchitecture.getPCorePrimaryMask();
@@ -389,19 +278,176 @@ public final class CpuThreadScheduler {
         };
     }
 
+    static {
+        Linker linker = Linker.nativeLinker();
+        Linker.Option critical = Linker.Option.critical(false);
+
+        MethodHandle getProc = null, getThr = null, setProcInfo = null, setThrInfo = null;
+        MethodHandle setCpuSets = null, setAffMask = null, setPrio = null, getPrio = null, getCurCpu = null;
+        MethodHandle linuxSetAff = null, linuxGetCpu = null, linuxGetTid = null, linuxGetPrio = null, linuxSetPrio = null;
+
+        if (IS_WINDOWS) {
+            try {
+                SymbolLookup k32 = SymbolLookup.libraryLookup("kernel32", Arena.global());
+                getProc = k32.find("GetCurrentProcess").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_LONG), critical)).orElse(null);
+                getThr = k32.find("GetCurrentThread").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_LONG), critical)).orElse(null);
+                setProcInfo = k32.find("SetProcessInformation").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                                ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT),
+                        critical)).orElse(null);
+                setThrInfo = k32.find("SetThreadInformation").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                                ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT),
+                        critical)).orElse(null);
+                setCpuSets = k32.find("SetThreadSelectedCpuSets").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                                ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT),
+                        critical)).orElse(null);
+                setAffMask = k32.find("SetThreadAffinityMask").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_LONG,
+                                ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG),
+                        critical)).orElse(null);
+                setPrio = k32.find("SetThreadPriority").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                                ValueLayout.JAVA_LONG, ValueLayout.JAVA_INT),
+                        critical)).orElse(null);
+                getPrio = k32.find("GetThreadPriority").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG),
+                        critical)).orElse(null);
+                getCurCpu = k32.find("GetCurrentProcessorNumber").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT), critical)).orElse(null);
+            } catch (Throwable t) {
+                LOGGER.debug("[CpuThreadScheduler] Windows kernel32 bind fallback: {}", t.getMessage());
+            }
+        } else if (IS_LINUX) {
+            try {
+                SymbolLookup libc = linker.defaultLookup();
+                linuxSetAff = libc.find("sched_setaffinity").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                                ValueLayout.JAVA_INT, ValueLayout.JAVA_LONG, ValueLayout.JAVA_LONG),
+                        critical)).orElse(null);
+                linuxGetCpu = libc.find("sched_getcpu").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT), critical)).orElse(null);
+                linuxGetTid = libc.find("gettid").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT), critical)).orElse(null);
+                linuxGetPrio = libc.find("getpriority").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
+                        critical)).orElse(null);
+                linuxSetPrio = libc.find("setpriority").map(a -> linker.downcallHandle(
+                        a, FunctionDescriptor.of(ValueLayout.JAVA_INT,
+                                ValueLayout.JAVA_INT, ValueLayout.JAVA_INT, ValueLayout.JAVA_INT),
+                        critical)).orElse(null);
+            } catch (Throwable t) {
+                LOGGER.debug("[CpuThreadScheduler] Linux libc bind fallback: {}", t.getMessage());
+            }
+        }
+
+        MH_GET_CURRENT_PROCESS = getProc;
+        MH_GET_CURRENT_THREAD = getThr;
+        MH_SET_PROCESS_INFO = setProcInfo;
+        MH_SET_THREAD_INFO = setThrInfo;
+        MH_SET_THREAD_SELECTED_CPU_SETS = setCpuSets;
+        MH_SET_THREAD_AFFINITY_MASK = setAffMask;
+        MH_SET_THREAD_PRIORITY = setPrio;
+        MH_GET_THREAD_PRIORITY = getPrio;
+        MH_GET_CURRENT_PROCESSOR_NUMBER = getCurCpu;
+        MH_LINUX_SCHED_SETAFFINITY = linuxSetAff;
+        MH_LINUX_SCHED_GETCPU = linuxGetCpu;
+        MH_LINUX_GETTID = linuxGetTid;
+        MH_LINUX_GETPRIORITY = linuxGetPrio;
+        MH_LINUX_SETPRIORITY = linuxSetPrio;
+
+        // Pre-build PowerThrottling structs (12 bytes each: DWORD Version, DWORD ControlMask, DWORD StateMask)
+        HIGH_QOS_STATE = SCHED_ARENA.allocate(16L, 8L);
+        HIGH_QOS_STATE.set(ValueLayout.JAVA_INT, 0L, POWER_THROTTLING_CURRENT_VERSION);
+        HIGH_QOS_STATE.set(ValueLayout.JAVA_INT, 4L, POWER_THROTTLING_EXECUTION_SPEED);
+        HIGH_QOS_STATE.set(ValueLayout.JAVA_INT, 8L, 0); // StateMask = 0 => Disable EcoQoS (HighQoS -> P-Cores!)
+
+        ECO_QOS_STATE = SCHED_ARENA.allocate(16L, 8L);
+        ECO_QOS_STATE.set(ValueLayout.JAVA_INT, 0L, POWER_THROTTLING_CURRENT_VERSION);
+        ECO_QOS_STATE.set(ValueLayout.JAVA_INT, 4L, POWER_THROTTLING_EXECUTION_SPEED);
+        ECO_QOS_STATE.set(ValueLayout.JAVA_INT, 8L, POWER_THROTTLING_EXECUTION_SPEED); // StateMask = 1 => EcoQoS (E/LP-E!)
+
+        // Compute architecture-tuned affinity masks & Windows CPU Set arrays across ALL 6 CPU types!
+        CpuArchitecture.Type arch = CpuArchitecture.getArchitectureType();
+        boolean dualVcache = CpuArchitecture.isDualCcdX3d() || CpuArchitecture.isAsymmetricBllc();
+
+        MASK_RENDER = resolveMaskForRole(arch, dualVcache, ThreadRole.RENDER_GRAPHICS);
+        MASK_AUDIO = resolveMaskForRole(arch, dualVcache, ThreadRole.AUDIO_REALTIME);
+        MASK_COMPUTE = resolveMaskForRole(arch, dualVcache, ThreadRole.COMPUTE_PARALLEL);
+        MASK_BACKGROUND = resolveMaskForRole(arch, dualVcache, ThreadRole.BACKGROUND_WORKER);
+        MASK_IO = resolveMaskForRole(arch, dualVcache, ThreadRole.IO_LOW_POWER);
+
+        int[] renderSets = resolveCpuSetsForRole(arch, dualVcache, ThreadRole.RENDER_GRAPHICS);
+        int[] audioSets = resolveCpuSetsForRole(arch, dualVcache, ThreadRole.AUDIO_REALTIME);
+        int[] computeSets = resolveCpuSetsForRole(arch, dualVcache, ThreadRole.COMPUTE_PARALLEL);
+        int[] bgSets = resolveCpuSetsForRole(arch, dualVcache, ThreadRole.BACKGROUND_WORKER);
+        int[] ioSets = resolveCpuSetsForRole(arch, dualVcache, ThreadRole.IO_LOW_POWER);
+
+        CPU_SETS_RENDER = copyIntArrayToNative(renderSets);
+        CPU_SETS_RENDER_LEN = renderSets.length;
+        CPU_SETS_AUDIO = copyIntArrayToNative(audioSets);
+        CPU_SETS_AUDIO_LEN = audioSets.length;
+        CPU_SETS_COMPUTE = copyIntArrayToNative(computeSets);
+        CPU_SETS_COMPUTE_LEN = computeSets.length;
+        CPU_SETS_BACKGROUND = copyIntArrayToNative(bgSets);
+        CPU_SETS_BACKGROUND_LEN = bgSets.length;
+        CPU_SETS_IO = copyIntArrayToNative(ioSets);
+        CPU_SETS_IO_LEN = ioSets.length;
+    }
+
+    /**
+     * Marks the calling thread as having entered a role-scoped TBB arena so global fallback observers
+     * (e.g. {@code TbbParallel.GLOBAL_WORKER_OBSERVER}) never clobber arena-specific priority/QoS/affinity.
+     */
+    public static void enterArenaRole(ThreadRole role, boolean isWorker) {
+        if (isWorker && role != null) {
+            ACTIVE_ARENA_ROLE.set(role);
+        }
+    }
+
+    /**
+     * Clears the calling thread's active arena role marker on TBB arena exit.
+     */
+    public static void exitArenaRole(boolean isWorker) {
+        if (isWorker) {
+            ACTIVE_ARENA_ROLE.remove();
+        }
+    }
+
+    /**
+     * Returns {@code true} if the calling worker thread is currently governed by an explicit arena role.
+     */
+    public static boolean hasActiveArenaRole() {
+        return ACTIVE_ARENA_ROLE.get() != null;
+    }
+
     /**
      * Applies full hardware QoS, CPU Set preference (soft affinity), and OS thread priority
      * for {@code role} to the calling OS thread (works for both Java threads and native TBB worker threads!).
      */
     public static boolean applyRoleToCurrentThread(ThreadRole role) {
+        return applyRoleToCurrentThread(role, false);
+    }
+
+    /**
+     * Applies full hardware QoS, CPU Set preference (soft affinity), and OS thread priority
+     * for {@code role} to the calling OS thread. When {@code isPooledWorker} is {@code true},
+     * OS-permanent registrations (Windows MMCSS, unprivileged one-way Linux {@code nice &gt; 0})
+     * are strictly guarded so pooled TBB workers can never become permanently stuck at extreme priorities.
+     */
+    public static boolean applyRoleToCurrentThread(ThreadRole role, boolean isPooledWorker) {
         if (role == null) return false;
         disableProcessPowerThrottling();
 
         if (IS_WINDOWS) {
-            return applyRoleWindows(role, false);
+            return applyRoleWindows(role, false, isPooledWorker);
         }
         if (IS_LINUX) {
-            return applyRoleLinux(role);
+            return applyRoleLinux(role, isPooledWorker);
         }
         if (HardwareMonitor.IS_MAC) {
             return applyRoleMacOs(role);
@@ -414,14 +460,18 @@ public final class CpuThreadScheduler {
      * or hardware verification where immediate core-type residency must be guaranteed).
      */
     public static boolean applyRoleStrictToCurrentThread(ThreadRole role) {
+        return applyRoleStrictToCurrentThread(role, false);
+    }
+
+    public static boolean applyRoleStrictToCurrentThread(ThreadRole role, boolean isPooledWorker) {
         if (role == null) return false;
         disableProcessPowerThrottling();
 
         if (IS_WINDOWS) {
-            return applyRoleWindows(role, true);
+            return applyRoleWindows(role, true, isPooledWorker);
         }
         if (IS_LINUX) {
-            return applyRoleLinux(role);
+            return applyRoleLinux(role, isPooledWorker);
         }
         if (HardwareMonitor.IS_MAC) {
             return applyRoleMacOs(role);
@@ -431,10 +481,20 @@ public final class CpuThreadScheduler {
 
     /**
      * Restores the calling OS thread to neutral HighQoS / unrestricted CPU sets / Normal priority.
-     * Called on TBB arena exit so worker threads migrating across arenas NEVER carry stale E-core EcoQoS
-     * into P-core Render or Audio arenas!
+     * Called on TBB arena exit so worker threads migrating across arenas NEVER carry stale E-core EcoQoS,
+     * Linux nice, or macOS UTILITY/BACKGROUND QoS into P-core Render or Audio arenas!
      */
     public static void resetCurrentThreadToNeutral() {
+        if (IS_LINUX) {
+            applyLinuxNiceToCurrentThread(0, /*isPooledWorker=*/true);
+            return;
+        }
+        if (HardwareMonitor.IS_MAC) {
+            // QOS_CLASS_DEFAULT = 0x15
+            net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.getInstance()
+                    .applyMacOsThreadQoS(0x15, 0);
+            return;
+        }
         if (!IS_WINDOWS || MH_GET_CURRENT_THREAD == null) return;
         try {
             WinThreadSchedState st = WIN_THREAD_STATE.get();
@@ -474,7 +534,7 @@ public final class CpuThreadScheduler {
         }
     }
 
-    private static boolean applyRoleWindows(ThreadRole role, boolean strictAffinity) {
+    private static boolean applyRoleWindows(ThreadRole role, boolean strictAffinity, boolean isPooledWorker) {
         if (MH_GET_CURRENT_THREAD == null) return false;
         try {
             WinThreadSchedState st = WIN_THREAD_STATE.get();
@@ -553,12 +613,14 @@ public final class CpuThreadScheduler {
             }
 
             // 4. Windows MMCSS ("Games" / "Pro Audio"): NEVER register on pooled TBB worker threads!
-            //    AvSetMmThreadCharacteristicsW("Games") permanently locks the OS thread at os_prio=15
-            //    (THREAD_PRIORITY_TIME_CRITICAL), which freezes Windows/Browser/Task Manager when TBB
+            //    AvSetMmThreadCharacteristicsW("Games"/"Pro Audio") permanently locks the OS thread at
+            //    real-time MMCSS priority (os_prio=15+), which freezes Windows/Browser/Task Manager when TBB
             //    workers later migrate into COMPUTE_ARENA and saturate all cores!
+            //    Primary guard is explicit isPooledWorker flag from TbbTaskArena; thread-name check is backup.
             String curThreadName = Thread.currentThread().getName();
-            boolean isPooledTbbWorker = (curThreadName != null && curThreadName.startsWith("JingZero-TbbWorker-"));
-            if (!isPooledTbbWorker) {
+            boolean isTbbWorker = isPooledWorker
+                    || (curThreadName != null && curThreadName.startsWith("JingZero-TbbWorker-"));
+            if (!isTbbWorker) {
                 if (role == ThreadRole.RENDER_GRAPHICS && !st.mmcssGames) {
                     boolean ok = net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.getInstance()
                             .registerWindowsMmcssThread("Games");
@@ -578,7 +640,63 @@ public final class CpuThreadScheduler {
         }
     }
 
-    private static boolean applyRoleLinux(ThreadRole role) {
+    private static boolean applyLinuxNiceToCurrentThread(int desiredNice, boolean isPooledWorker) {
+        if (MH_LINUX_GETTID == null || MH_LINUX_SETPRIORITY == null) {
+            return false;
+        }
+        int safeNice = Math.max(-20, Math.min(19, desiredNice));
+        int[] st = LINUX_NICE_STATE.get();
+        if (st[0] == safeNice) {
+            return true;
+        }
+        if (st[1] == safeNice) {
+            return false;
+        }
+        try {
+            int tid = (int) MH_LINUX_GETTID.invokeExact();
+            if (tid <= 0) {
+                return false;
+            }
+            // Guard against irreversible nice ratcheting on unprivileged pooled TBB worker threads:
+            // without CAP_SYS_NICE / RLIMIT_NICE, raising nice from 0 -> +8/+12/+16 cannot be undone!
+            if (isPooledWorker && safeNice > 0) {
+                int cap = LINUX_NICE_LOWER_CAPABILITY.get();
+                if (cap == 0) {
+                    int probeCur = (MH_LINUX_GETPRIORITY != null)
+                            ? (int) MH_LINUX_GETPRIORITY.invokeExact(LINUX_PRIO_PROCESS, tid)
+                            : 0;
+                    int raiseRc = (int) MH_LINUX_SETPRIORITY.invokeExact(LINUX_PRIO_PROCESS, tid, probeCur + 1);
+                    if (raiseRc == 0) {
+                        int lowerRc = (int) MH_LINUX_SETPRIORITY.invokeExact(LINUX_PRIO_PROCESS, tid, probeCur);
+                        cap = (lowerRc == 0) ? 1 : -1;
+                        st[0] = (lowerRc == 0) ? probeCur : (probeCur + 1);
+                    } else {
+                        cap = -1;
+                    }
+                    LINUX_NICE_LOWER_CAPABILITY.set(cap);
+                }
+                if (cap < 0) {
+                    st[1] = safeNice;
+                    return false;
+                }
+            }
+            int rc = (int) MH_LINUX_SETPRIORITY.invokeExact(LINUX_PRIO_PROCESS, tid, safeNice);
+            if (rc == 0) {
+                st[0] = safeNice;
+                st[1] = Integer.MIN_VALUE;
+                return true;
+            }
+            st[1] = safeNice;
+            if (MH_LINUX_GETPRIORITY != null) {
+                st[0] = (int) MH_LINUX_GETPRIORITY.invokeExact(LINUX_PRIO_PROCESS, tid);
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean applyRoleLinux(ThreadRole role, boolean isPooledWorker) {
         boolean anyApplied = false;
         if (role == ThreadRole.RENDER_GRAPHICS || role == ThreadRole.AUDIO_REALTIME) {
             anyApplied |= net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.getInstance()
@@ -586,28 +704,7 @@ public final class CpuThreadScheduler {
         }
         // Apply per-thread nice priority via setpriority(PRIO_PROCESS, tid, nice) — ONLY when gettid() > 0
         // so we strictly scope priority changes to this LWP/thread and never alter the whole JVM process.
-        if (MH_LINUX_GETTID != null && MH_LINUX_SETPRIORITY != null) {
-            int desiredNice = getRecommendedLinuxNiceForRole(role);
-            int[] last = LINUX_LAST_NICE.get();
-            if (last[0] != desiredNice) {
-                try {
-                    int tid = (int) MH_LINUX_GETTID.invokeExact();
-                    if (tid > 0) {
-                        int rc = (int) MH_LINUX_SETPRIORITY.invokeExact(LINUX_PRIO_PROCESS, tid, desiredNice);
-                        if (rc == 0) {
-                            last[0] = desiredNice;
-                            anyApplied = true;
-                        } else if (desiredNice < 0 && last[0] != 0) {
-                            // Unprivileged process cannot set negative nice (EACCES): keep neutral 0 cleanly
-                            last[0] = 0;
-                        }
-                    }
-                } catch (Throwable ignored) {
-                }
-            } else {
-                anyApplied = true;
-            }
-        }
+        anyApplied |= applyLinuxNiceToCurrentThread(getRecommendedLinuxNiceForRole(role), isPooledWorker);
         if (MH_LINUX_SCHED_SETAFFINITY == null) return anyApplied;
         long mask = getAffinityMaskForRole(role);
         if (mask == 0L) return anyApplied;
@@ -736,21 +833,46 @@ public final class CpuThreadScheduler {
     }
 
     /**
-     * Configures a native TBB parallel worker thread for MAXIMUM flat throughput across ALL P+E compute cores
-     * ({@code HighQoS}, full boost clocks) at Windows {@code THREAD_PRIORITY_LOWEST (-2)} so the Render Thread (+1),
-     * Server Thread (0), Vulkan driver (0), Windows DWM (+1), AND user browser tabs (-1) ALL preempt TBB workers
-     * instantaneously (&lt;0.05ms) with ZERO OS/browser/game stutter!
+     * Cross-platform dynamic OS priority adjustment for adaptive roles (such as {@code SERVER_TICK_ADAPTIVE}).
      */
-    public static boolean applyTbbWorkerMaxThroughputYieldingRole() {
-        boolean ok = applyRoleToCurrentThread(ThreadRole.COMPUTE_PARALLEL);
+    public static boolean applyDynamicOsPriority(ThreadRole role, int winRelativePrio, boolean isPooledWorker) {
+        if (IS_WINDOWS) {
+            return applyDynamicWindowsThreadPriority(winRelativePrio);
+        }
+        if (IS_LINUX) {
+            int nice = switch (winRelativePrio) {
+                case WIN_PRIO_HIGHEST -> -6;
+                case WIN_PRIO_ABOVE_NORMAL -> -4;
+                case WIN_PRIO_NORMAL -> -2;
+                case WIN_PRIO_BELOW_NORMAL -> 2;
+                default -> 8;
+            };
+            return applyLinuxNiceToCurrentThread(nice, isPooledWorker);
+        }
+        if (HardwareMonitor.IS_MAC && role != null) {
+            int qos = getRecommendedMacOsQosClass(role);
+            int rel = (winRelativePrio >= WIN_PRIO_ABOVE_NORMAL) ? 0 : getRecommendedMacOsRelPrio(role);
+            return net.chiretallyn.jing_zero.hardware.PlatformOptimizationProfile.getInstance()
+                    .applyMacOsThreadQoS(qos, rel);
+        }
+        return false;
+    }
+
+    /**
+     * Applies a pooled TBB worker's arena role (preserving its CPU Set soft focus &amp; HighQoS without MMCSS)
+     * while capping Windows thread priority at {@code winPrio} (typically {@link #WIN_PRIO_LOWEST}).
+     */
+    public static boolean applyTbbWorkerRoleYielding(ThreadRole role, int winPrio) {
+        boolean ok = applyRoleToCurrentThread(role, /*isPooledWorker=*/true);
         if (IS_WINDOWS && MH_GET_CURRENT_THREAD != null && MH_SET_THREAD_PRIORITY != null) {
+            int safePrio = Math.max(WIN_PRIO_LOWEST, Math.min(WIN_PRIO_HIGHEST, winPrio));
             WinThreadSchedState st = WIN_THREAD_STATE.get();
-            if (st.winPrio != WIN_PRIO_LOWEST) {
+            if (st.winPrio != safePrio) {
                 try {
                     long hThread = (long) MH_GET_CURRENT_THREAD.invokeExact();
-                    int res = (int) MH_SET_THREAD_PRIORITY.invokeExact(hThread, WIN_PRIO_LOWEST);
+                    int res = (int) MH_SET_THREAD_PRIORITY.invokeExact(hThread, safePrio);
                     if (res != 0) {
-                        st.winPrio = WIN_PRIO_LOWEST;
+                        st.winPrio = safePrio;
                         ok = true;
                     }
                 } catch (Throwable ignored) {
@@ -758,6 +880,16 @@ public final class CpuThreadScheduler {
             }
         }
         return ok;
+    }
+
+    /**
+     * Configures a native TBB parallel worker thread for MAXIMUM flat throughput across ALL P+E compute cores
+     * ({@code HighQoS}, full boost clocks) at Windows {@code THREAD_PRIORITY_LOWEST (-2)} so the Render Thread (+2),
+     * Audio (+1), Server Thread (0), Vulkan driver (0), Windows DWM (+1), AND user browser tabs (-1) ALL preempt
+     * TBB workers instantaneously (&lt;0.05ms) with ZERO OS/browser/game stutter!
+     */
+    public static boolean applyTbbWorkerMaxThroughputYieldingRole() {
+        return applyTbbWorkerRoleYielding(ThreadRole.COMPUTE_PARALLEL, WIN_PRIO_LOWEST);
     }
 
     public static boolean pinCurrentThreadForRender() {

@@ -112,7 +112,7 @@ float computeRtSpecBlend(float roughness, float metalness) {
     return clamp(max(dielectricW, conductorW), 0.0, 1.0);
 }
 
-vec3 evaluateSkyboxIBL(vec3 N, vec3 V, vec3 sunDir, vec3 albedo, float roughness, float metalness, float specIblWeight, float ao) {
+vec3 evaluateSkyboxIBL(vec3 N, vec3 Ng, vec3 V, vec3 sunDir, vec3 albedo, float roughness, float metalness, float specIblWeight, float ao) {
     bool endDim = isEndDimension();
     float NdotV = clamp(dot(N, V), 0.02, 1.0);
     vec3 R = reflect(-V, N);
@@ -124,11 +124,11 @@ vec3 evaluateSkyboxIBL(vec3 N, vec3 V, vec3 sunDir, vec3 albedo, float roughness
     float metal = clamp(metalness, 0.0, 1.0);
     vec3 F0 = mix(vec3(0.04), albedo, metal);
 
-    // Karis/Lazarov analytical DFG LUT + Fdez-Aguera (2019) multi-scattering energy conservation
+    // Exact Karis/Lazarov DFG LUT + Fdez-Aguera (2019) multi-scattering energy conservation:
+    // FssEss uses base F0 directly (dfg.x/y already integrate Schlick Fresnel over the hemisphere;
+    // passing Fresnel-warped kS would double-apply Fresnel and break energy conservation!).
     vec2 dfg = jzEnvBRDFApprox(perceptualRoughness, NdotV);
-    vec3 Fr = max(vec3(1.0 - perceptualRoughness), F0) - F0;
-    vec3 kS = F0 + Fr * jzPow5(clamp(1.0 - NdotV, 0.0, 1.0));
-    vec3 FssEss = kS * dfg.x + vec3(dfg.y);
+    vec3 FssEss = F0 * dfg.x + vec3(dfg.y);
     float Ess = dfg.x + dfg.y;
     float Ems = max(0.0, 1.0 - Ess);
     vec3 Favg = F0 + (vec3(1.0) - F0) * (1.0 / 21.0);
@@ -160,12 +160,17 @@ vec3 evaluateSkyboxIBL(vec3 N, vec3 V, vec3 sunDir, vec3 albedo, float roughness
             float skyMean = max(computeLuminanceEnergy(samplePanoramicSky(vec3(0.0, 1.0, 0.0), sunDir, float(skyLevels - 1), unusedTwilight)), 0.04);
             prefilteredSpec = applySoftSkyHdrContrast(samplePanoramicSky(R, sunDir, specMip, unusedTwilight), skyMean);
         }
-        float horizonOcc = clamp(1.0 + dot(R, N), 0.0, 1.0);
-        float specAo = mix(ao, 1.0, (1.0 - perceptualRoughness) * metal * 0.72);
+        // True geometric horizon occlusion against Ng (prevents reflected normal-mapped rays from leaking beneath the triangle)
+        float horizonOcc = clamp(1.0 + dot(R, Ng), 0.0, 1.0);
+        float specAo = mix(ao, 1.0, (1.0 - perceptualRoughness) * mix(0.45, 0.78, metal));
         specularIBL = prefilteredSpec * FssEss * (horizonOcc * horizonOcc) * specIblWeight * specAo;
     }
 
     return diffuseIBL * ao + specularIBL;
+}
+
+vec3 evaluateSkyboxIBL(vec3 N, vec3 V, vec3 sunDir, vec3 albedo, float roughness, float metalness, float specIblWeight, float ao) {
+    return evaluateSkyboxIBL(N, N, V, sunDir, albedo, roughness, metalness, specIblWeight, ao);
 }
 
 #endif // JING_HWRT_DIRECT_IBL_GLSL

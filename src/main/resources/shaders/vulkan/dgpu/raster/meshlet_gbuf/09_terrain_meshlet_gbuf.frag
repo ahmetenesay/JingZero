@@ -74,6 +74,9 @@ void main() {
     vec3 albedo;
     float alpha;
     vec3 geomN = normalize(inNormal);
+    if (!gl_FrontFacing) {
+        geomN = -geomN;
+    }
     vec3 shadingN = geomN;
     float ao = 1.0;
     float roughness = 0.72;
@@ -89,7 +92,8 @@ void main() {
         float diffSlice = float(sliceId);
         float physSlice = ((pbrFlags & 512u) != 0u && physId > 0u) ? float(physId) : diffSlice;
         vec2 uv = inUv;
-        // Exact Minecraft cube face tangent basis matching 04_terrain_pbr.rchit (fixes 90-deg swapped T/B on +/-Y faces!)
+        // Exact Minecraft cube face tangent basis matching 04_terrain_pbr.rchit, Gram-Schmidt orthogonalized
+        // so oblique 45-degree 3D cross plants & angled geometry NEVER get non-orthogonal corrupted normals!
         vec3 absN = abs(geomN);
         vec3 T;
         vec3 B;
@@ -103,6 +107,13 @@ void main() {
             T = vec3(1.0, 0.0, 0.0);
             B = (geomN.y > 0.0) ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 0.0, -1.0);
         }
+        T = T - geomN * dot(T, geomN);
+        if (dot(T, T) < 1e-5) {
+            T = cross((abs(geomN.y) < 0.9) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0), geomN);
+        }
+        T = normalize(T);
+        B = B - geomN * dot(B, geomN) - T * dot(B, T);
+        B = (dot(B, B) > 1e-5) ? normalize(B) : normalize(cross(geomN, T));
         vec3 viewW = scene.camPosTime.xyz - inWorldPos;
         float hitDist = length(viewW);
 

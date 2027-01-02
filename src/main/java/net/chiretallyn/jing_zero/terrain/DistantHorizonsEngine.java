@@ -1581,8 +1581,14 @@ public final class DistantHorizonsEngine {
                 int wz0 = nodeZ + (gz * nodeSize) / subN;
                 int wz1 = nodeZ + (gzEnd * nodeSize) / subN;
                 int wcz = (wz0 + wz1) >> 1;
-                float z0 = wz0 - originZ;
-                float z1 = wz1 - originZ;
+                // Use float sub-block coordinates so subN > nodeSize (e.g. 128x128 on 64x64 macro-chunk)
+                // emits non-degenerate 0.5m quads instead of collapsing 75% of cells to zero area.
+                float fz0 = (gz * nodeSize) / (float) subN;
+                float fz1 = (gzEnd * nodeSize) / (float) subN;
+                float z0 = (nodeZ - originZ) + fz0;
+                float z1 = (nodeZ - originZ) + fz1;
+                float v0 = (nodeZ + fz0) * 0.25f;
+                float v1 = (nodeZ + fz1) * 0.25f;
                 float vRep = (z1 - z0) * 0.25f;
 
                 for (int gx = 0; gx < subN; gx += cellStep) {
@@ -1600,13 +1606,13 @@ public final class DistantHorizonsEngine {
                     int c01 = gzEnd * stride + gx;
                     int c11 = gzEnd * stride + gxEnd;
 
-                    float x0 = wx0 - originX;
-                    float x1 = wx1 - originX;
+                    float fx0 = (gx * nodeSize) / (float) subN;
+                    float fx1 = (gxEnd * nodeSize) / (float) subN;
+                    float x0 = (nodeX - originX) + fx0;
+                    float x1 = (nodeX - originX) + fx1;
                     // Continuous world-space UVs (eliminates per-cell repeating half-tile UV stamping!)
-                    float u0 = wx0 * 0.25f;
-                    float u1 = wx1 * 0.25f;
-                    float v0 = wz0 * 0.25f;
-                    float v1 = wz1 * 0.25f;
+                    float u0 = (nodeX + fx0) * 0.25f;
+                    float u1 = (nodeX + fx1) * 0.25f;
                     float uRep = (x1 - x0) * 0.25f;
 
                     boolean hasWater = (cf & DhWorldSampler.FLAG_HAS_WATER) != 0 && !Float.isNaN(tile.cellWaterY()[idx]);

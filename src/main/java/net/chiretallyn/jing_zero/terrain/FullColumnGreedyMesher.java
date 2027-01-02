@@ -250,7 +250,28 @@ public final class FullColumnGreedyMesher {
 
     private static String blockTextureKey(BlockState st) {
         net.minecraft.resources.ResourceLocation id = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getKey(st.getBlock());
-        return (id != null) ? id.getPath() : "";
+        String base = (id != null) ? id.getPath() : "";
+        if (base.isEmpty()) return "";
+        // Resolve crop growth stage & double-plant upper/lower texture keys so KTX2 alpha masks match exact state!
+        if (st.getBlock() instanceof net.minecraft.world.level.block.DoublePlantBlock
+                && st.hasProperty(net.minecraft.world.level.block.DoublePlantBlock.HALF)) {
+            var half = st.getValue(net.minecraft.world.level.block.DoublePlantBlock.HALF);
+            return base + ((half == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER) ? "_top" : "_bottom");
+        }
+        if (st.getBlock() instanceof net.minecraft.world.level.block.CropBlock crop) {
+            int age = crop.getAge(st);
+            int stage = (crop.getMaxAge() == 7 && (base.equals("carrots") || base.equals("potatoes")))
+                    ? (age >= 7 ? 3 : (age >= 4 ? 2 : (age >= 2 ? 1 : 0)))
+                    : age;
+            return base + "_stage" + stage;
+        }
+        if (st.getBlock() instanceof net.minecraft.world.level.block.NetherWartBlock
+                && st.hasProperty(net.minecraft.world.level.block.NetherWartBlock.AGE)) {
+            int age = st.getValue(net.minecraft.world.level.block.NetherWartBlock.AGE);
+            int stage = (age >= 3) ? 2 : (age >= 1 ? 1 : 0);
+            return "nether_wart_stage" + stage;
+        }
+        return base;
     }
 
     private static void emitHollowLeafFaceToLayer(
@@ -272,12 +293,36 @@ public final class FullColumnGreedyMesher {
                                 nx, ny, nz, tint, light, slice, phys, leafFlags));
     }
 
-    private static boolean shouldEmitFace(byte selfKind, byte neighborKind) {
+    private static boolean shouldEmitFace(byte selfKind, byte neighborKind, BlockState selfState, BlockState neighborState) {
         if (neighborKind == 0) return true;
         if (selfKind == 1) return neighborKind != 1; // opaque hidden only by opaque
-        if (selfKind == 2)
-            return neighborKind != 1 && neighborKind != 2; // translucent culled by opaque or same translucent
+        if (selfKind == 2) {
+            // Optical Diamond Block keeps all 6 faces intact unless touching another Diamond Block
+            // (so floor/wall-adjacent diamond blocks still refract & internally reflect on all 6 faces!)
+            if (selfState != null && selfState.is(Blocks.DIAMOND_BLOCK)) {
+                return neighborState == null || !neighborState.is(Blocks.DIAMOND_BLOCK);
+            }
+            if (neighborKind == 1) return false;
+            // Only cull shared faces between identical translucent blocks (e.g. water-water, purple_glass-purple_glass);
+            // preserve boundaries between different glass colors, glass vs water, and glass vs diamond!
+            return selfState == null || neighborState == null || selfState.getBlock() != neighborState.getBlock();
+        }
         return neighborKind != 1; // cutout leaves always visible next to translucent/cutout, hidden only by opaque
+    }
+
+    private static BlockState sampleNeighborState(
+            BlockState[] states, ChunkColumnSnapshot snap,
+            int lx, int ly, int lz, int yStart, int yEnd) {
+        if (ly < 0 || snap.minY + ly >= snap.maxY) {
+            return null;
+        }
+        if (lx >= 0 && lx < 16 && lz >= 0 && lz < 16) {
+            if (ly >= yStart && ly < yEnd) {
+                return states[(ly - yStart) * 256 + lz * 16 + lx];
+            }
+            return null;
+        }
+        return snap.getBorderBlockState(lx, ly, lz);
     }
 
     private static byte sampleNeighborKind(
@@ -553,7 +598,8 @@ public final class FullColumnGreedyMesher {
                         } else {
                             byte nk = sampleNeighborKind(voxelKind, level, snap,
                                     lx, ly + dy, lz, yStart, yEnd, minBlockX, minY, minBlockZ, nPos);
-                            if (!shouldEmitFace(k, nk)) continue;
+                            BlockState nSt = (k == 2) ? sampleNeighborState(states, snap, lx, ly + dy, lz, yStart, yEnd) : null;
+                            if (!shouldEmitFace(k, nk, states[idx], nSt)) continue;
                         }
 
                         BlockState st = states[idx];
@@ -667,7 +713,8 @@ public final class FullColumnGreedyMesher {
                             if (!neighborInside || k != 1) {
                                 byte nk = sampleNeighborKind(voxelKind, level, snap,
                                         lx, ly, lz + dz, yStart, yEnd, minBlockX, minY, minBlockZ, nPos);
-                                if (!shouldEmitFace(k, nk)) continue;
+                                BlockState nSt = (k == 2) ? sampleNeighborState(states, snap, lx, ly, lz + dz, yStart, yEnd) : null;
+                                if (!shouldEmitFace(k, nk, states[idx], nSt)) continue;
                             }
                             BlockState st = states[idx];
                             mPos.set(minBlockX + lx, minY + ly, minBlockZ + lz);
@@ -784,7 +831,8 @@ public final class FullColumnGreedyMesher {
                             if (!neighborInside || k != 1) {
                                 byte nk = sampleNeighborKind(voxelKind, level, snap,
                                         lx + dx, ly, lz, yStart, yEnd, minBlockX, minY, minBlockZ, nPos);
-                                if (!shouldEmitFace(k, nk)) continue;
+                                BlockState nSt = (k == 2) ? sampleNeighborState(states, snap, lx + dx, ly, lz, yStart, yEnd) : null;
+                                if (!shouldEmitFace(k, nk, states[idx], nSt)) continue;
                             }
                             BlockState st = states[idx];
                             mPos.set(minBlockX + lx, minY + ly, minBlockZ + lz);
@@ -965,8 +1013,12 @@ public final class FullColumnGreedyMesher {
                                     nx, ny, nz, tint, light, slice, phys, cropFlags));
             return;
         }
-        if (blk instanceof net.minecraft.world.level.block.BushBlock
-                || blk instanceof net.minecraft.world.level.block.SugarCaneBlock) {
+        boolean isFlatOrCubicBush = (blk instanceof net.minecraft.world.level.block.WaterlilyBlock)
+                || (blk instanceof net.minecraft.world.level.block.AzaleaBlock)
+                || (blk instanceof net.minecraft.world.level.block.PinkPetalsBlock);
+        if (!isFlatOrCubicBush && (blk instanceof net.minecraft.world.level.block.BushBlock
+                || blk instanceof net.minecraft.world.level.block.SugarCaneBlock
+                || blk instanceof net.minecraft.world.level.block.HangingRootsBlock)) {
             var res = pbrMgr.resolveBlockStateFaceMaterial(st, Direction.NORTH);
             int tint = resolveTintColor(mc, level, st, pos, res);
             int crossFlags = res.pbrFlags()
@@ -1008,6 +1060,10 @@ public final class FullColumnGreedyMesher {
             return;
         }
 
+        boolean isNetherPortalBlock = st.is(Blocks.NETHER_PORTAL);
+        int localLx = pos.getX() - minBlockX;
+        int localLy = pos.getY() - minY;
+        int localLz = pos.getZ() - minBlockZ;
         for (AABB box : shape.toAabbs()) {
             float x0 = bx + (float) box.minX, x1 = bx + (float) box.maxX;
             float y0 = by + (float) box.minY, y1 = by + (float) box.maxY;
@@ -1016,6 +1072,21 @@ public final class FullColumnGreedyMesher {
             float uY0 = 1.0f - (float) box.maxY, uY1 = 1.0f - (float) box.minY;
             float uZ0 = (float) box.minZ, uZ1 = (float) box.maxZ;
             for (Direction dir : Direction.values()) {
+                // Cull internal shared faces between adjacent Nether Portal blocks so 2x3 / 5x5 portals
+                // render as ONE seamless glowing dimensional veil with zero internal grid lines!
+                if (isNetherPortalBlock) {
+                    int nlx = localLx + dir.getStepX();
+                    int nly = localLy + dir.getStepY();
+                    int nlz = localLz + dir.getStepZ();
+                    if (nly >= 0 && minY + nly < snap.maxY) {
+                        BlockState nSt = (nlx >= 0 && nlx < 16 && nlz >= 0 && nlz < 16)
+                                ? snap.getBlockState(nlx, nly, nlz)
+                                : snap.getBorderBlockState(nlx, nly, nlz);
+                        if (nSt != null && nSt.is(Blocks.NETHER_PORTAL)) {
+                            continue;
+                        }
+                    }
+                }
                 var res = pbrMgr.resolveBlockStateFaceMaterial(st, dir);
                 int tint = resolveTintColor(mc, level, st, pos, res);
                 LayerBuilder lb = res.isTranslucent() ? translucent : (res.isCutout() ? cutout : opaque);

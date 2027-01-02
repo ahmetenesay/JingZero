@@ -28,11 +28,11 @@ layout (location = 1) rayPayloadEXT ShadowPayload shadowPrd;
 
 // Single-purpose VGPR-isolated RayGen phase modules:
 #include "modules/raygen_volumetrics.glsl"
+#include "modules/raygen_beacon_beam.glsl"
 #include "modules/raygen_restir.glsl"
 #include "modules/raygen_hybrid_gbuf.glsl"
 #include "modules/raygen_refraction.glsl"
 #include "modules/raygen_specular_restir.glsl"
-#include "modules/raygen_beacon_beam.glsl"
 
 // =============================================================================
 // Primary RayGen & Iterative Multi-Bounce Path Tracer Orchestrator
@@ -168,7 +168,8 @@ void main() {
                 rngSeed ^ (bounce * 0x9E3779B9u) ^ (transDepth * 0x27D4EB2Du) ^ (s * 0x85EBCA6Bu),
                 bounce, 0u, vec3(1.0));
 
-            uint rayFlags = (bounce >= 1u) ? gl_RayFlagsOpaqueEXT : gl_RayFlagsNoneEXT;
+            // Keep bounce 1 non-opaque so GI rays pass cleanly through alpha-cutout leaf gaps (opaque BLASes use FORCE_OPAQUE anyway!)
+            uint rayFlags = (bounce >= 2u) ? gl_RayFlagsOpaqueEXT : gl_RayFlagsNoneEXT;
             float tMin = (bounce == 0u && transDepth == 0u) ? push.rayMinDist : 0.006;
 
             // Phase 1: Hybrid Meshlet Primary G-Buffer (VGPR-isolated module)
@@ -225,7 +226,7 @@ if (bounce == 0u && !recordedPrimaryGbuf) {
         primaryHitT = prd.hitT;
         primarySkyLightOut = float(prd.skyLight);
         primaryAlbedo = (prd.hitKind == 2u) ? vec3(1.0) : vec3(prd.albedo);
-        primaryRoughness = (prd.hitKind == 2u) ? min(float(prd.roughness), 0.02) : float(prd.roughness);
+        primaryRoughness = (prd.hitKind == 2u) ? 0.0 : max(0.012, float(prd.roughness));
         primaryMetallic = (prd.hitKind == 2u) ? 0.0 : clamp(float(prd.metallic), 0.0, 1.0);
         primaryHitWasTranslucent = (prd.hitKind == 2u);
         primaryWorldPos = prd.worldPos;
@@ -233,14 +234,14 @@ if (bounce == 0u && !recordedPrimaryGbuf) {
     }
 }
 
-if (s == 0u && bounce == 0u && !recordedHwrtZ && prd.hitKind == 1u) {
-    recordedHwrtZ = true;
-    primaryOpaqueHitT = length(prd.worldPos - rayOrigin);
-    if (prd.transKind == 12u) {
-        primaryHitWasEntity = true;
-    }
+if (s == 0u && bounce == 0u && !recordedHwrtZ && prd.hitKind == 1u && dot(sDir, sPrimaryDir) > 0.25) {
     vec4 clipZ = camera.currViewProj * vec4(prd.worldPos, 1.0);
-    if (abs(clipZ.w) > 1e-5) {
+    if (abs(clipZ.w) > 1e-5 && clipZ.z > 0.0) {
+        recordedHwrtZ = true;
+        primaryOpaqueHitT = length(prd.worldPos - rayOrigin);
+        if (prd.transKind == 12u) {
+            primaryHitWasEntity = true;
+        }
         hwrtDepthZ = clamp((clipZ.z / clipZ.w) * 0.5 + 0.5, 0.0, 1.0);
     }
 }
@@ -365,7 +366,7 @@ if (s == 0u && bounce == 0u && prd.hitKind == 1u) {
 }
 
 // Phase 4: Next-Bounce Multi-Scattering Specular vs Diffuse GI (zero checkerboard!)
-bool allowStochasticSpec = (!tracedPrimaryDeterministicSpec) && (fresnelMax > 0.04) && (surfSmooth > 0.28 || surfMetal > 0.15);
+bool allowStochasticSpec = (!tracedPrimaryDeterministicSpec) && (fresnelMax >= 0.035) && (surfSmooth > 0.28 || surfMetal > 0.15);
 float specChance = allowStochasticSpec
 ? mix(clamp(fresnelMax, 0.12, 0.92), 1.0, smoothstep(0.45, 0.85, surfMetal))
 : 0.0;
@@ -379,20 +380,17 @@ float uBranch = (bounce == 0u)
 
 vec3 nextDir;
 if (uBranch < specChance) {
-    nextDir = SampleGGXVNDF(shadingN, V, surfPercepRough, sobol.x, sobol.y);
+    float boundVndfW = 1.0;
+    nextDir = SampleGGXVNDFBounded(shadingN, V, surfPercepRough, sobol.x, sobol.y, boundVndfW);
     float ndg = dot(nextDir, geomN);
     if (ndg <= 0.001) {
         nextDir = normalize(nextDir - (2.0 * ndg) * geomN + geomN * 0.06);
     }
     vec3 H = normalize(V + nextDir);
     float VdotH = clamp(dot(V, H), 0.0, 1.0);
-    float NdotL_spec = max(0.03, dot(shadingN, nextDir));
     vec3 F_vh = F0 + (vec3(1.0) - F0) * jzPow5(1.0 - VdotH);
-    float a = surfPercepRough * surfPercepRough;
-    float a2 = a * a;
-    float g1L = (2.0 * NdotL_spec) / max(1e-4, NdotL_spec + sqrt(a2 + (1.0 - a2) * NdotL_spec * NdotL_spec));
     vec3 msCompB = jzMultiScatterCompensation(F0, surfPercepRough, NdotV_surf);
-    sThroughput *= min((F_vh * g1L * msCompB) / specChance, vec3(3.5));
+    sThroughput *= min((F_vh * boundVndfW * msCompB) / specChance, vec3(2.8));
     sOrigin = jzOffsetRay(prd.worldPos + geomN * 0.006, geomN);
 } else {
     vec3 kD = allowStochasticSpec ? ((1.0 - F_nv) / max(1e-3, 1.0 - specChance)) : (1.0 - F_nv);
@@ -530,7 +528,7 @@ vec3 dlssF0 = mix(vec3(0.04), dlssClampedAlb, primaryMetallic);
 vec3 dlssSafeN = dlssIsSky ? vec3(0.0, 1.0, 0.0) : normalize(primaryNormal);
 float dlssNoV = clamp(dot(dlssSafeN, -unjitRayDir), 0.0, 1.0);
 float dlssRough = clamp(primaryRoughness, 0.0, 1.0);
-vec2 dlssAB = jzEnvBRDFApprox(dlssRough * dlssRough, dlssNoV);
+vec2 dlssAB = jzEnvBRDFApprox(dlssRough, dlssNoV);
 vec3 dlssSpecAlb = dlssIsSky ? vec3(0.0) : clamp(dlssF0 * dlssAB.x + dlssAB.y, vec3(0.0), vec3(1.0));
 vec4 dlssNormRough = dlssIsSky ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(dlssSafeN, dlssRough);
 imageStore(imgDlssDiffuseAlbedo, pixel, vec4(dlssDiffAlb, 1.0));

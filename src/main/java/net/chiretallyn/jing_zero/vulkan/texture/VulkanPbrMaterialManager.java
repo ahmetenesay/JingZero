@@ -1009,7 +1009,17 @@ public final class VulkanPbrMaterialManager {
         int colon = k.indexOf(':');
         if (colon >= 0) k = k.substring(colon + 1);
         if (k.startsWith("block/")) k = k.substring("block/".length());
+        // Strictly exclude solid soil/stone/wood/fungal-block/storage-block materials!
         if (k.equals("grass_block") || k.startsWith("grass_block_")
+                || k.equals("moss_block") || k.startsWith("mossy_")
+                || k.startsWith("bamboo_planks") || k.startsWith("bamboo_block") || k.startsWith("bamboo_mosaic")
+                || k.startsWith("bamboo_stairs") || k.startsWith("bamboo_slab") || k.startsWith("bamboo_fence")
+                || k.startsWith("bamboo_door") || k.startsWith("bamboo_trapdoor") || k.startsWith("bamboo_button")
+                || k.startsWith("bamboo_pressure_plate") || k.startsWith("bamboo_sign") || k.startsWith("bamboo_hanging")
+                || k.contains("crimson_stem") || k.contains("warped_stem") || k.startsWith("stripped_")
+                || k.contains("mushroom_block") || k.equals("mushroom_stem")
+                || k.contains("muddy_mangrove_roots") || k.contains("nether_wart_block") || k.contains("warped_wart_block")
+                || k.contains("dried_kelp_block") || k.contains("hay_block")
                 || k.contains("cobweb") || k.contains("glass") || k.contains("ore")) {
             return false;
         }
@@ -1043,8 +1053,10 @@ public final class VulkanPbrMaterialManager {
                 || k.contains("torchflower")
                 || k.contains("pitcher")
                 || k.contains("dripleaf")
-                || k.contains("moss")
-                || k.contains("bamboo")
+                || k.equals("moss_carpet")
+                || k.equals("bamboo")
+                || k.startsWith("bamboo_stalk")
+                || k.startsWith("bamboo_sapling")
                 || k.contains("sugar_cane")
                 || k.contains("kelp")
                 || k.contains("fungus")
@@ -1055,9 +1067,13 @@ public final class VulkanPbrMaterialManager {
                 || k.contains("carrots")
                 || k.contains("potatoes")
                 || k.contains("beetroots")
-                || k.contains("nether_wart")
+                || k.equals("nether_wart")
+                || k.startsWith("nether_wart_stage")
                 || k.contains("crop")
-                || k.contains("stem");
+                || k.contains("pumpkin_stem")
+                || k.contains("melon_stem")
+                || k.contains("attached_pumpkin_stem")
+                || k.contains("attached_melon_stem");
     }
 
     private static boolean isBiomeTintedFoliageKey(String key) {
@@ -1309,17 +1325,11 @@ public final class VulkanPbrMaterialManager {
         if (isBotanicalFoliageKey(canonicalKey)) {
             flags |= PBR_FLAG_AAA_FOLIAGE_SSS;
         }
-        if (canonicalKey.contains("leaves") || canonicalKey.contains("mushroom") || canonicalKey.contains("cactus")
-                || canonicalKey.contains("sapling") || canonicalKey.contains("fern") || canonicalKey.contains("grass")
-                || canonicalKey.contains("vine") || canonicalKey.contains("azalea") || canonicalKey.contains("bush")
-                || canonicalKey.contains("roots") || canonicalKey.contains("blossom") || canonicalKey.contains("tulip")
-                || canonicalKey.contains("daisy") || canonicalKey.contains("poppy") || canonicalKey.contains("dandelion")
-                || canonicalKey.contains("orchid") || canonicalKey.contains("allium") || canonicalKey.contains("bluet")
-                || canonicalKey.contains("cornflower") || canonicalKey.contains("lily") || canonicalKey.contains("lilac")
-                || canonicalKey.contains("peony") || canonicalKey.contains("petals") || canonicalKey.contains("dripleaf")
-                || canonicalKey.contains("moss") || canonicalKey.contains("bamboo") || canonicalKey.contains("sugar_cane")
-                || canonicalKey.contains("fungus") || canonicalKey.contains("sprouts") || canonicalKey.contains("lichen")
-                || canonicalKey.contains("stem") || canonicalKey.contains("stage")) {
+        // Only apply PBR_FLAG_ALPHA_CUTOUT to genuine cutout vegetation/plants/mushrooms — NEVER solid grass_block,
+        // mossy_cobblestone, bamboo_planks, crimson_stem, warped_stem, mushroom_block, or muddy_mangrove_roots!
+        if (isBotanicalFoliageKey(canonicalKey)
+                || (canonicalKey.contains("mushroom") && !canonicalKey.contains("mushroom_block") && !canonicalKey.contains("mushroom_stem"))
+                || canonicalKey.contains("stage")) {
             flags |= PBR_FLAG_ALPHA_CUTOUT;
         }
         if (canonicalKey.contains("glass") || canonicalKey.contains("water") || canonicalKey.contains("ice")) {

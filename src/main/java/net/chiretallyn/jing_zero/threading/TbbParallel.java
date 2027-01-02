@@ -95,7 +95,9 @@ public final class TbbParallel {
                 globalObs = new TbbObserver(
                         MemorySegment.NULL,
                         isWorker -> {
-                            if (isWorker) {
+                            // Only apply the default yielding compute role when no explicit arena-scoped
+                            // role observer is active on this worker (prevents clobbering PHYSICS/DH/AUDIO/RENDER).
+                            if (isWorker && !CpuThreadScheduler.hasActiveArenaRole()) {
                                 CpuThreadScheduler.applyTbbWorkerMaxThroughputYieldingRole();
                             }
                         },

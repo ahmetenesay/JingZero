@@ -727,6 +727,7 @@ public class HardwareMonitor {
 
     private static void startThermalSensorDaemon() {
         Thread thermalThread = new Thread(() -> {
+            net.chiretallyn.jing_zero.threading.CpuThreadScheduler.pinCurrentThreadForIo();
             if (IS_WINDOWS) {
                 runWindowsThermalLoop();
             } else if (IS_LINUX) {
