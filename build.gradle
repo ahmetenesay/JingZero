@@ -102,7 +102,7 @@ minecraft {
                     // Balanced System RAM footprint on 32GB host (prevents Shenandoah GC thrashing under Integrated Server + DH;
                     // -XX:+AlwaysPreTouch intentionally omitted due to JDK 25 Generational Shenandoah os::pretouch_memory fault)
                     '-Xms2G',
-                    '-Xmx6G',
+                    '-Xmx12G',
                     '-XX:MaxDirectMemorySize=4G',
 
                     // Generational Shenandoah GC: Concurrent pause-less young/old generational collections
